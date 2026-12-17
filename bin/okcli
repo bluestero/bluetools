@@ -439,7 +439,10 @@ write_default_naming() {
   mkdir -p "$STATE_DIR"
   # A layer can bring its org's rules (OKCLI_NAMING_DEFAULT in its shell/init.sh).
   if [[ -r "${OKCLI_NAMING_DEFAULT:-}" ]]; then cp "$OKCLI_NAMING_DEFAULT" "$NAMING_FILE"; return 0; fi
-  cat >"$NAMING_FILE" <<'EOF'
+  generic_naming >"$NAMING_FILE"
+}
+generic_naming() {
+  cat <<'EOF'
 # okcli naming rules. A profile is named <account>-<role>, e.g. shop-dev-ro.
 # Edit these, then run 'okcli sync' again to apply.
 
@@ -459,6 +462,31 @@ AdministratorAccess = admin
 PowerUserAccess = power
 LogAuditAccess = audit
 EOF
+}
+# A naming file's rules alone: no comments, no blank lines, no spaces around =.
+naming_rule_lines() { sed -E '/^[[:space:]]*(#|$)/d; s/[[:space:]]*=[[:space:]]*/=/; s/^[[:space:]]+|[[:space:]]+$//g' "$@"; }
+
+# Your rules are okcli's generic ones, never edited, and a layer brings your org's: a first
+# sync that ran before the layer was loaded wrote the generic ones and kept them. Offer the
+# org's; no keeps yours and isn't asked again (a line in the file says so).
+offer_layer_naming() {
+  local yes=$1 mine
+  [[ -r ${OKCLI_NAMING_DEFAULT:-} && -f $NAMING_FILE ]] || return 0
+  grep -q '^# Kept: okcli sync no longer offers' "$NAMING_FILE" && return 0
+  mine=$(naming_rule_lines "$NAMING_FILE")
+  [[ $mine == "$(generic_naming | naming_rule_lines)" ]] || return 0
+  [[ $mine == "$(naming_rule_lines "$OKCLI_NAMING_DEFAULT")" ]] && return 0
+  if (( yes )) || [[ ! -t 0 || ! -t 1 ]]; then
+    info "${C_DIM}Your profile names use okcli's generic rules; a layer brings your team's. Run okcli sync in a terminal to switch.${C_RESET}"
+    return 0
+  fi
+  if confirm "Your profile names use okcli's generic rules, but a layer brings your team's (${OKCLI_NAMING_DEFAULT/#$HOME/\~}). Use the team's? This sync renames your profiles to them." y; then
+    cp "$NAMING_FILE" "$NAMING_FILE.bak" && cp "$OKCLI_NAMING_DEFAULT" "$NAMING_FILE" &&
+      ok "naming rules: your team's ${C_DIM}(the old ones: ${NAMING_FILE/#$HOME/\~}.bak)${C_RESET}"
+  else
+    printf '\n# Kept: okcli sync no longer offers the rules in %s\n' "${OKCLI_NAMING_DEFAULT/#$HOME/\~}" >>"$NAMING_FILE"
+    info "Kept okcli's generic rules."
+  fi
 }
 
 # naming_rules <section> → "from<TAB>to" lines
@@ -593,6 +621,7 @@ cmd_sync() {
   local yes=0 file rows tsv name acct role alias env status old picked n_new=0
   [[ "${1:-}" == "--yes" || "${1:-}" == "-y" ]] && yes=1
   write_default_naming
+  offer_layer_naming "$yes"
   file=$(fetch_all) || die "Okta sign-in failed."
   _OKCLI_TMP_FETCH=$file; trap 'rm -f "${_OKCLI_TMP_FETCH:-}"' EXIT
 
