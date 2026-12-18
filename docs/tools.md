@@ -36,6 +36,6 @@ Checks what this terminal points at: AWS profile, Kubernetes context, Twingate, 
 | | What it does |
 |---|---|
 | `bluetools` skill | teaches Claude Code these tools: which account and cluster, what to ask first (`claude/skills/`) |
-| `working-style` skill | how Claude writes what you'll send on (Slack-ready messages); optional, untick it in `uk skills` |
+| `message-style` skill | how Claude writes what you'll send on (Slack-ready messages); optional, untick it in `uk skills` |
 | PROD guard | Claude asks you before a command that changes PROD (`tk __guard`, run by the `claude-guard` part's hook) |
 | start hook | every Claude Code session starts with `ctx plain` (the `claude-hook` part) |

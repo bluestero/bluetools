@@ -1,9 +1,9 @@
 ---
-name: working-style
+name: message-style
 description: How the user wants things written that they will send on to someone else. Use when drafting a message, reply, update or comment for the user to post or send (Slack, Teams, email, a Jira or GitHub comment), or when asked "what should I say to …".
 ---
 
-# Working style
+# Message style
 
 ## Messages the user will send
 
