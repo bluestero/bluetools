@@ -117,8 +117,25 @@ expiry_of() {
 }
 
 # Seconds left on a profile's credentials (negative or empty = expired/missing).
+# Every profile's seconds left, in one go (awk once, date once): _OK_LEFT[profile]. A row each
+# with its own awk and two dates cost ~9 ms a profile.
+declare -A _OK_LEFT=()
+left_all() {
+  _OK_LEFT=()
+  [[ -r "$AWS_CREDS" ]] || return 0
+  local -a n e; local now i=0 ts
+  mapfile -t n < <(awk '/^\[/ { sec = $0; gsub(/[][ ]/, "", sec); next }
+    /^[ \t]*x_security_token_expires/ { sub(/^[^=]*=[ \t]*/, ""); print sec "\t" $0 }' "$AWS_CREDS")
+  (( ${#n[@]} )) || return 0
+  mapfile -t e < <(printf '%s\n' "${n[@]#*$'\t'}" | date -f - +%s 2>/dev/null; date +%s)
+  (( ${#e[@]} == ${#n[@]} + 1 )) || return 0   # a date it couldn't read: each profile on its own
+  now=${e[-1]}
+  for i in "${!n[@]}"; do ts=${e[i]:-}; [[ $ts =~ ^[0-9]+$ ]] && _OK_LEFT[${n[i]%%$'\t'*}]=$(( ts - now )); done
+  _OK_LEFT[.]=1   # read
+}
 seconds_left() {
   local exp ts
+  [[ -n ${_OK_LEFT[.]:-} ]] && { [[ -n ${_OK_LEFT[$1]:-} ]] && echo "${_OK_LEFT[$1]}"; return 0; }
   exp=$(expiry_of "$1")
   [[ -n "$exp" ]] || return 0
   ts=$(date -d "$exp" +%s 2>/dev/null) || return 0
@@ -133,7 +150,7 @@ is_fresh() {
 
 status_text() {
   local s h m
-  s=$(seconds_left "$1")
+  if [[ -n ${_OK_LEFT[.]:-} ]]; then s=${_OK_LEFT[$1]:-}; else s=$(seconds_left "$1"); fi
   if [[ -z "$s" ]]; then printf '%s' "${C_DIM}no creds${C_RESET}"; return; fi
   if (( s <= 0 )); then printf '%s' "${C_RED}✗ expired${C_RESET}"; return; fi
   h=$((s / 3600)); m=$((s % 3600 / 60))
@@ -157,20 +174,42 @@ repo_pin() {
 
 S=$'\x1f'
 
+# Profiles hidden from the picker (its hidden tab): one name a line. They stay in okta.yaml.
+HIDDEN_FILE="$STATE_DIR/hidden"
+hidden_names() { [[ -r "$HIDDEN_FILE" ]] && grep . "$HIDDEN_FILE"; return 0; }
+is_hidden() { [[ -r "$HIDDEN_FILE" ]] && grep -qxF -- "$1" "$HIDDEN_FILE"; }
+hide_add() { is_hidden "$1" || { mkdir -p "$STATE_DIR" && printf '%s\n' "$1" >>"$HIDDEN_FILE"; }; }
+hide_del() { is_hidden "$1" || return 0; grep -vxF -- "$1" "$HIDDEN_FILE" >"$HIDDEN_FILE.x"; mv -f "$HIDDEN_FILE.x" "$HIDDEN_FILE"; }
+
 # The profile table (header + rows); boxed by `okcli ls`, bare inside the picker.
+# profile_rows pick <shown|hidden> <ticks file>: the picker's rows for that tab, a [ ] / [✓]
+# cell first and the name after a TAB.
 profile_rows() {
-  local current="${AWS_PROFILE:-}" rows name acct label role first note default pin
+  local current="${AWS_PROFILE:-}" rows name acct label role first note default pin pick="" tab="" ticks="" hid
+  [[ ${1:-} == pick ]] && { pick=1 tab=$2 ticks=$3; }
   rows=$(profiles_tsv)
   [[ -n "$rows" ]] || { warn "No profiles in $OKTA_YAML yet · see: okcli sync"; return 1; }
-  default=$(get_default); pin=$(repo_pin)
+  default=$(get_default); pin=$(repo_pin); hid=$'\n'$(hidden_names)$'\n'; left_all
+  local tk=$'\n'; [[ -n $pick && -s $ticks ]] && tk+=$(<"$ticks")$'\n'
   h() { printf '%s' "$C_BOLD$1$C_RESET"; }
-  printf '%s\n' "  $(h PROFILE)$S$(h ACCOUNT)$S$(h ROLE)$S$(h ENV)$S$(h SESSION)"
+  if [[ -n $pick ]]; then printf '%s\t\n' "$S  $(h PROFILE)$S$(h ACCOUNT)$S$(h ROLE)$S$(h ENV)$S$(h SESSION)"
+  else printf '%s\n' "  $(h PROFILE)$S$(h ACCOUNT)$S$(h ROLE)$S$(h ENV)$S$(h SESSION)"; fi
   while IFS=$'\t' read -r name acct label role _ _; do
+    if [[ -n $pick ]]; then
+      if [[ $hid == *$'\n'"$name"$'\n'* ]]; then [[ $tab == hidden ]] || continue
+      else [[ $tab == hidden ]] && continue; fi
+    fi
     if [[ "$name" == "$current" ]]; then first="$(ui_mark_here) ${C_BOLD}$name${C_RESET}"
     else first="  $name"; fi
     [[ "$name" == "$default" ]] && first+=" $(ui_mark_default)"
     [[ "$name" == "$pin" ]] && first+=" $(ui_mark_pin)"
-    printf "%s$S%s$S%s$S%s$S%s\n" "$first" "$label" "$role" "$(env_badge "$name $label")" "$(status_text "$name")"
+    if [[ -n $pick ]]; then
+      printf "%s$S%s$S%s$S%s$S%s$S%s\t%s\n" "$([[ $tk == *$'\n'"$name"$'\n'* ]] && printf '%s' "$C_GREEN[✓]$C_RESET" || printf '[ ]')" "$first" "$label" "$role" \
+        "$(env_badge "$name $label")" "$(status_text "$name")" "$name"
+    else
+      [[ $hid == *$'\n'"$name"$'\n'* ]] && first+="  ${C_DIM}hidden${C_RESET}"
+      printf "%s$S%s$S%s$S%s$S%s\n" "$first" "$label" "$role" "$(env_badge "$name $label")" "$(status_text "$name")"
+    fi
   done <<<"$rows"
 }
 
@@ -213,48 +252,120 @@ cmd_status() {
   } | ui_fields okcli "$flag"
 }
 
-# Interactive fzf picker. Prints "<key>\t<profile>" or nothing if cancelled.
+# Interactive fzf picker. Prints "<key>\t<profile>\t<answer>" or nothing if cancelled.
+# Two tabs (←→): the profiles shown, and the ones hidden from it (ctrl-x moves them).
 pick_profile() {
-  local header="$1" table pos out key sel
-  table=$(profile_rows) || return 1
+  local table pos key sel answer name label hid
+  # enter / ctrl-r / ctrl-d / tab / ctrl-x / ←→ run `okcli __gate`: a question (expired
+  # login, PROD default) opens in this list's header; the list closes only on enter or
+  # ctrl-r (lib/inplace.sh). ctrl-d, tab, ctrl-x and ←→ keep it open.
+  IP=$(mktemp -d) || return 1; export IP
+  ip_set mode list; ip_set tab shown; : >"$IP/on"
+  echo f2 >"$IP/id"; echo "$IP/mode" >"$IP/guard"   # tab: ui_tick_key, not okcli
+  table=$(profile_rows pick shown "$IP/on") || { rm -rf "$IP"; return 1; }
   # Start the cursor on the active profile (rows follow okta.yaml order), or
   # on the first non-prod one so a stray Enter never lands you in prod.
-  pos=$(profile_names | awk -v p="${AWS_PROFILE:-}" '$0 == p { print NR; exit }')
+  hid=$'\n'$(hidden_names)$'\n'
+  pos=$(profiles_tsv | awk -F'\t' -v h="$hid" -v p="${AWS_PROFILE:-}" 'index(h, "\n" $1 "\n") { next } { i++ } $1 == p { print i; exit }')
   if [[ -z "$pos" ]]; then
-    local i=0 name label
+    local i=0
     while IFS=$'\t' read -r name _ label _ _ _; do
+      [[ $hid == *$'\n'"$name"$'\n'* ]] && continue
       i=$((i + 1))
       is_prod "$name" "$label" || { pos=$i; break; }
     done < <(profiles_tsv)
   fi
-  # enter / ctrl-r / ctrl-d run `okcli __gate`: a question (expired login, PROD default)
-  # opens in this list's header and the list closes only on the answer (lib/inplace.sh).
-  IP=$(mktemp -d) || return 1; export IP
-  ip_set mode list; ip_set hints "$header"
   local cb k; cb="$(printf %q "$SELF") __gate"
-  local -a binds=(--bind "start:unbind(y,n)")
-  for k in enter ctrl-r ctrl-d y n esc; do binds+=(--bind "$k:transform:$cb $k {}"); done
+  local -a binds=(--bind "start:unbind(y,n)+transform-header:$cb header")
+  for k in enter ctrl-r ctrl-d ctrl-x left right y n esc; do binds+=(--bind "$k:transform:$cb $k {2} {q}"); done
+  binds+=(--bind "tab:transform:$(ui_tick_cmd "$IP") {2}")
   ui_fzf 'okcli · aws profiles' --sortable --header-lines=1 --prompt='profile> ' --with-shell='bash -c' \
-    --header="$header" --bind="load:pos(${pos:-1})" "${binds[@]}" <<<"$table" >/dev/null
+    --delimiter=$'\t' --with-nth=1 --header="$(pick_keys)" --bind="$(ui_live_onload "${pos:-1}")" \
+    --live-rows="$(printf %q "$SELF") __pickrows" --toast "${binds[@]}" <<<"$table" >/dev/null
   key=$(ip_get key); sel=$(ip_get sel); answer=$(ip_get answer)
   rm -rf "$IP"
   [[ -n "$sel" ]] && printf '%s\t%s\t%s\n' "$key" "$sel" "$answer"
 }
 
+# The picker's key hints: ctrl-x says what it does to the ticked rows.
+pick_keys() {   # [n]: the template with "%n" for some ticked (tab's ui_tick_key fills it in)
+  local n=${1-$(ui_tick_count "${IP:-}/on")} x
+  if [[ $(ip_get tab) == hidden ]]; then x="ctrl-x: unhide"; [[ $n != 0 ]] && x="ctrl-x: unhide selected ($n)"
+  else x="ctrl-x: hide"; [[ $n != 0 ]] && x="ctrl-x: hide selected ($n)"; fi
+  printf '%s' "enter: switch · ctrl-r: refresh + switch · ctrl-d: make default · tab: tick · $x · ←→: shown / hidden · alt-s/alt-←→: sort by column · esc: cancel"
+}
+# The header: the two tabs (the open one lit up), the keys, the column titles under them.
+pick_header() {
+  local all hid_n=0 n
+  all=$(profile_names); n=$(grep -c . <<<"$all")
+  [[ -s "$HIDDEN_FILE" ]] && hid_n=$(grep -cxFf "$HIDDEN_FILE" <<<"$all")
+  local above; above=$(ui_tabs "$([[ $(ip_get tab) == hidden ]] && echo 1 || echo 0)" "shown ($(( n - hid_n )))" "hidden ($hid_n)")
+  ui_put "$IP/keys.none" "$(pick_keys 0)"; ui_put "$IP/keys.some" "$(pick_keys %n)"; ui_put "$IP/above" "$above"
+  ui_sort_keys "$(pick_keys)" "$above"
+}
+# fzf actions: the rows again (on row <pos>), the header and prompt back, a toast if given.
+pick_redraw() {   # pos [toast]
+  local r h; r=$(profile_rows pick "$(ip_get tab)" "$IP/on" | ui_live_feed "$1"); h=$(pick_header)
+  ip_join "$(ip_fz change-header "$h")" "$(ip_fz change-prompt 'profile> ')" ${2:+"$(ui_toast "$2")"} "$r"
+}
+
+# What ctrl-d says in the footer (only if the default really changed).
+default_toast() {   # name
+  if [[ "$(get_default)" == "$1" ]]; then printf '%s' "${C_GREEN}✓${C_RESET} Default is now $1 · new terminals start on it · this terminal stays as it is"
+  else printf '%s' "Default unchanged."; fi
+}
+
 # The list's keys (a callback has no terminal): prints fzf actions.
-cmd_gate() {   # key row
-  local k=$1 name; name=$(strip_ansi "$2" | awk '{ print ($1 == "●") ? $2 : $1 }')
+cmd_gate() {   # key name query
+  local k=$1 name=${2:-} pos=${FZF_POS:-1}
+  [[ $k == header ]] && { pick_header; return; }
   if [[ $(ip_get mode) == confirm ]]; then
     local a; a=$(ip_answer "$k"); [[ -n $a ]] || return 0
-    ip_set answer "$a"; echo accept; return
+    if [[ $(ip_get pending) == refresh ]]; then ip_set answer "$a"; echo accept; return; fi
+    # the default question: answer it, then back to the list on the same row
+    name=$(ip_get cname)
+    [[ $a == yes ]] && ( OKCLI_ANSWER=yes set_default "$name" ) >/dev/null 2>&1
+    ip_join "$(ip_back)" "$(pick_redraw "$(ip_get cpos)" "$(default_toast "$name")")"
+    return
   fi
   [[ $k == esc ]] && { echo abort; return; }
+  ip_set saved_q "${3:-}"
+  case $k in
+    left|right)
+      if [[ $(ip_get tab) == hidden ]]; then ip_set tab shown; else ip_set tab hidden; fi
+      : >"$IP/on"
+      local note=""
+      [[ $(ip_get tab) == hidden && -z $(hidden_names) ]] && note="Nothing hidden yet: ctrl-x on the shown tab hides a profile"
+      pick_redraw 1 "$note"; return ;;
+  esac
   [[ -n $name ]] || return 0
+  case $k in
+    ctrl-x)
+      local -a names=(); local n what
+      if [[ -s $IP/on ]]; then mapfile -t names <"$IP/on"; else names=("$name"); fi
+      if [[ $(ip_get tab) == hidden ]]; then
+        for n in "${names[@]}"; do hide_del "$n"; done; what="showing"
+      else
+        for n in "${names[@]}"; do hide_add "$n"; done; what="hid"
+      fi
+      : >"$IP/on"
+      if (( ${#names[@]} == 1 )); then n=${names[0]}; else n="${#names[@]} profiles"; fi
+      if [[ $what == hid ]]; then pick_redraw "" "${C_GREEN}✓${C_RESET} hid $n · →: the hidden tab"
+      else pick_redraw "" "${C_GREEN}✓${C_RESET} showing $n again · ←: the shown tab"; fi
+      return ;;
+    ctrl-d)
+      local row label; row=$(profile_row "$name") && IFS=$'\t' read -r _ _ label _ _ _ <<<"$row"
+      if is_prod "$name" "${label:-}"; then
+        ip_set cname "$name"; ip_set cpos "$pos"
+        ip_confirm "'$name' is a PROD profile: every new terminal would start in prod. Make it the default anyway?" default n
+        return
+      fi
+      ( OKCLI_ANSWER=yes set_default "$name" ) >/dev/null 2>&1
+      pick_redraw "$pos" "$(default_toast "$name")"; return ;;
+  esac
   ip_set key "$k"; ip_set sel "$name"
   case $k in
     enter) if ! is_fresh "$name"; then ip_confirm "Credentials for '$name' are expired or missing. Refresh now?" refresh y; return; fi ;;
-    ctrl-d) local row label; row=$(profile_row "$name") && { IFS=$'\t' read -r _ _ label _ _ _ <<<"$row"
-              if is_prod "$name" "$label"; then ip_confirm "'$name' is a PROD profile: every new terminal would start in prod. Make it the default anyway?" default n; return; fi; } ;;
   esac
   echo accept
 }
@@ -262,11 +373,10 @@ cmd_gate() {   # key row
 cmd_pick() {
   if [[ ! -t 1 || ! -t 0 ]] || ! command -v fzf >/dev/null; then cmd_ls; return; fi
   local picked key name
-  picked=$(pick_profile "enter: switch · ctrl-r: refresh + switch · ctrl-d: make default · esc: cancel") || return 0
+  picked=$(pick_profile) || return 0
   [[ -n $picked ]] || return 0
   IFS=$'\t' read -r key name OKCLI_ANSWER <<<"$picked"; export OKCLI_ANSWER   # what the list already asked
   case "$key" in
-    ctrl-d) set_default "$name"; return ;;
     ctrl-r) refresh_profiles "$name"; OKCLI_ANSWER=no ;;   # a failed refresh isn't asked about again
   esac
   do_switch "$name"
@@ -338,6 +448,34 @@ cmd_default() {
       ;;
     *) set_default "$1" ;;
   esac
+}
+
+# okcli hide / unhide <profile>...: leave them out of the picker (its hidden tab has them)
+cmd_hide() {
+  [[ $# -ge 1 ]] || die "Usage: okcli hide <profile>...  (okcli hidden lists them)"
+  local p
+  for p in "$@"; do
+    require_profile "$p"
+    if is_hidden "$p"; then info "$p is hidden already."; continue; fi
+    hide_add "$p" && ok "Hid ${C_BOLD}$p${C_RESET} from the picker ${C_DIM}(it's on its hidden tab: →)${C_RESET}"
+  done
+  info "${C_DIM}Undo: okcli unhide <profile> · list: okcli hidden${C_RESET}"
+}
+cmd_unhide() {
+  [[ $# -ge 1 ]] || die "Usage: okcli unhide <profile>...  (okcli hidden lists them)"
+  local p
+  for p in "$@"; do
+    if is_hidden "$p"; then hide_del "$p"; ok "${C_BOLD}$p${C_RESET} shows in the picker again"
+    else warn "$p isn't hidden (okcli hidden lists them)"; fi
+  done
+}
+cmd_hidden() {
+  local list; list=$(hidden_names)
+  [[ -n "$list" ]] || { info "Nothing hidden: the picker shows every profile."
+    info "${C_DIM}Hide one: okcli hide <profile> · or ctrl-x in the picker${C_RESET}"; return 0; }
+  [[ -t 1 ]] || { printf '%s\n' "$list"; return 0; }
+  { printf '%s\n' "${C_BOLD}PROFILE${C_RESET}"; printf '%s\n' "$list"; } |
+    ui_table "okcli · hidden from the picker" "" "$(ui_hint 'okcli unhide <profile>')"
 }
 
 cmd_off() {
@@ -659,10 +797,22 @@ cmd_sync() {
     print_table <<<"$table" >&2
     picked=$(cut -f1 <<<"$tsv")
   else
-    picked=$(printf '%s\n' "$table" | ui_fzf "okcli sync · $(wc -l <<<"$tsv") roles found" --sortable --multi --header-lines=1 \
-      --prompt='filter> ' --header='tab: tick/untick · ctrl-a: all/none · enter: save the ticked ones · esc: cancel' \
-      --bind='load:select-all,ctrl-a:toggle-all' | sed 's/\x1b\[[0-9;]*m//g' | awk '{ print $1 }') ||
-      { info "Cancelled; nothing changed."; return 0; }
+    # [ ] / [✓] in every row (CLAUDE.md): what's ticked is $T/on, one name a line; the
+    # rows ($T/rows: name TAB cells) are drawn again by __syncrows after each tab.
+    local T q; T=$(mktemp -d) || die "Cannot make a temp folder."
+    q=$(printf %q "$SELF")
+    cut -f1 <<<"$tsv" >"$T/names"; cp "$T/names" "$T/on"
+    head -1 <<<"$table" >"$T/title"
+    paste "$T/names" <(tail -n +2 <<<"$table") >"$T/rows"
+    local skeys='tab: tick/untick · ctrl-a: all/none · enter: save the ticked ones · esc: cancel'
+    echo f2 >"$T/id"; printf '%s' "$skeys" >"$T/keys.none"; printf '%s' "$skeys" >"$T/keys.some"   # tab: ui_tick_key
+    if ! sync_rows "$T" | ui_fzf "okcli sync · $(wc -l <<<"$tsv") roles found" --sortable --header-lines=1 \
+      --prompt='filter> ' --header="$skeys" \
+      --delimiter=$'\t' --with-nth=1 --with-shell='bash -c' --live-rows="$q __syncrows $T" --bind="$(ui_live_onload 1)" \
+      --bind="tab:transform:$(ui_tick_cmd "$T") {2}" --bind="ctrl-a:transform:$q __synctick $T all" >/dev/null; then
+      rm -rf "$T"; info "Cancelled; nothing changed."; return 0
+    fi
+    picked=$(cat "$T/on"); rm -rf "$T"
     [[ -n "$picked" ]] || { info "Nothing ticked; nothing changed."; return 0; }
   fi
 
@@ -707,6 +857,21 @@ cmd_sync() {
   ok "Saved $(grep -c . <<<"$picked") profiles ($n_new new), all signed in. Backup: $OKTA_YAML.bak"
   [[ -s "$STATE_DIR/renamed" ]] && info "${C_DIM}  Renamed profiles: run 'kx tidy' to relink clusters; re-pin repos with 'okcli pin'.${C_RESET}"
   [[ -n "$(get_default)" ]] || info "${C_DIM}  Pick what new terminals start on: okcli default <profile>${C_RESET}"
+}
+
+# okcli sync's list from its folder: the title, then each row with its box first, TAB name.
+sync_rows() {   # dir
+  printf '%s\t\n' "$S$(<"$1/title")"
+  local n cells on=$'\n'; [[ -s $1/on ]] && on+=$(<"$1/on")$'\n'
+  while IFS=$'\t' read -r n cells; do
+    if [[ $on == *$'\n'"$n"$'\n'* ]]; then printf '%s\t%s\n' "$C_GREEN[✓]$C_RESET$S$cells" "$n"
+    else printf '%s\t%s\n' "[ ]$S$cells" "$n"; fi
+  done <"$1/rows"
+}
+# tab / ctrl-a in it: flip one (or all / none), the rows again on the same row.
+sync_tick() {   # dir name|all
+  if [[ $2 == all ]]; then ui_tick_all "$1/on" "$1/names"; else ui_tick_flip "$1/on" "$2"; fi
+  ui_live_reload
 }
 
 # Refresh many profiles with one Okta call; anything not covered falls back to one-by-one.
@@ -957,7 +1122,7 @@ EOF
   fi
   ui_help okcli "Okta AWS profiles · v$OKCLI_VERSION" <<'EOF'
 ## Everyday
-okcli	picker	enter: switch · ctrl-r: refresh + switch · ctrl-d: default
+okcli	picker	enter: switch · ctrl-r: refresh + switch · ctrl-d: default · ctrl-x: hide · ←→: shown / hidden
 okcli <profile>	switch this terminal
 okcli ls	every profile, its account, role and session
 okcli status	what this terminal is using
@@ -965,6 +1130,9 @@ okcli current	the profile in use, name only
 okcli refresh [profile...]	log in once, refresh all (or just these)	--expired · --current
 okcli whoami [profile]	ask AWS who you are
 okcli off	no profile in this terminal
+okcli hide <profile...>	leave profiles out of the picker	they're on its hidden tab
+okcli unhide <profile...>	show them in the picker again
+okcli hidden	the hidden ones
 
 ## Default
 okcli default [profile]	show / set what new terminals start on	ctrl-d in the picker too
@@ -1016,10 +1184,16 @@ main() {
     rename)          cmd_rename "$@" ;;
     remove)          cmd_remove "$@" ;;
     edit)            cmd_edit ;;
+    hide)            cmd_hide "$@" ;;
+    unhide)          cmd_unhide "$@" ;;
+    hidden)          cmd_hidden ;;
     env)             cmd_env "$@" ;;
     doctor)          cmd_doctor ;;
     help|-h|--help)  cmd_help "$@" ;;
     __gate)          ui_color; cmd_gate "$@" ;;
+    __pickrows)      ui_color; profile_rows pick "$(ip_get tab)" "$IP/on" ;;
+    __syncrows)      ui_color; sync_rows "$1" ;;
+    __synctick)      ui_color; sync_tick "$@" ;;
     __names)         profile_names ;;
     __profiles)      profiles_tsv ;;
     __accounts)      accounts_tsv ;;
@@ -1045,7 +1219,7 @@ main() {
       local n a
       while IFS=$'\t' read -r n _; do printf 'N\t%s\n' "$n"; done < <(profiles_tsv)
       while IFS= read -r a; do printf 'A\t%s\n' "$a"; done < <(accounts_tsv)
-      for n in "$@"; do printf 'S\t%s\t%s\n' "$n" "$(status_text "$n")"; done
+      left_all; for n in "$@"; do printf 'S\t%s\t%s\n' "$n" "$(status_text "$n")"; done
       ;;
     __expiries)      # "profile epoch" for every profile with an expiry stamp
       local n e

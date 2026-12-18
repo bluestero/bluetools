@@ -83,13 +83,13 @@ _okcli_complete() {
   local cur prev cmds
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  cmds="ls status current off default refresh whoami exec pin unpin sync add rename remove edit env doctor help"
+  cmds="ls status current off default refresh whoami exec pin unpin sync add rename remove edit env hide unhide hidden doctor help"
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=($(compgen -W "$cmds $(command okcli __names 2>/dev/null)" -- "$cur"))
   elif [ "$COMP_CWORD" -eq 2 ]; then
     case "$prev" in
       default) COMPREPLY=($(compgen -W "off $(command okcli __names 2>/dev/null)" -- "$cur")) ;;
-      whoami|exec|pin|rename|remove|env)
+      whoami|exec|pin|rename|remove|env|hide|unhide)
         COMPREPLY=($(compgen -W "$(command okcli __names 2>/dev/null)" -- "$cur")) ;;
       refresh)
         COMPREPLY=($(compgen -W "--expired --current $(command okcli __names 2>/dev/null)" -- "$cur")) ;;
