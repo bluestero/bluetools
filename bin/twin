@@ -97,20 +97,29 @@ cmd_off() {
 
 cmd_pick() {
   if [[ ! -t 1 || ! -t 0 ]] || ! command -v fzf >/dev/null; then cmd_ls; return; fi
-  local table out key sel name
+  local table out sel name
   table=$(node_rows | print_table 3) || return 1
-  out=$(printf '%s\n' "$table" | ui_fzf 'twin · exit nodes' --header-lines=1 --prompt='exit node> ' \
-    --header='enter: route through it · ctrl-x: stop · esc: cancel' --expect=ctrl-x) || return 0
-  key=$(sed -n 1p <<<"$out")
-  if [[ "$key" == ctrl-x ]]; then cmd_off; return; fi
-  sel=$(strip_ansi "$(sed -n 2p <<<"$out")" | awk '{ print ($1 == "●") ? $2 : $1 }')
+  # ctrl-x stops the exit node and the list stays open: the ● goes, the footer says so
+  out=$(printf '%s\n' "$table" | ui_fzf 'twin · exit nodes' --header-lines=1 --prompt='exit node> ' --toast \
+    --header='enter: route through it · ctrl-x: stop · esc: cancel' \
+    --bind="ctrl-x:transform:$(printf %q "$SELF") __off \$FZF_POS") || return 0
+  sel=$(strip_ansi "$out" | awk '{ print ($1 == "●") ? $2 : $1 }')
   [[ -n "$sel" ]] || return 0
   name=$(resolve "$sel") && [[ -n "$name" ]] && go "$name"
 }
 
+# ctrl-x in the picker: prints the fzf actions (the rows again, and the result in the footer)
+pick_off() {   # cursor position
+  [[ -n "$(active_node)" ]] || { ui_toast "No exit node in use: nothing to stop"; return; }
+  if twingate exit-node stop >/dev/null 2>&1; then
+    printf 'reload-sync(%q __rows)+pos(%s)+' "$SELF" "${1:-1}"
+    ui_toast "${C_GREEN}✓${C_RESET} Exit node off · normal internet routing"
+  else ui_toast "${C_RED}✗ Couldn't stop the exit node.${C_RESET}"; fi
+}
+
 cmd_help() {
   ui_help twin "Twingate exit nodes · v$TWIN_VERSION" <<'EOF'
-twin	picker	enter: route through it · ctrl-x: stop
+twin	picker	enter: route through it · ctrl-x: stop (the list stays open)
 twin <code>	route all traffic through a node	twin gb, twin us, twin paris
 twin ls	every exit node
 twin status	connection and the exit node in use
@@ -134,6 +143,8 @@ main() {
     off)                cmd_off ;;
     help|-h|--help)     cmd_help ;;
     __current)          active_node ;;
+    __off)              [[ -z "${NO_COLOR:-}" ]] && ui_color; pick_off "${1:-}" ;;
+    __rows)             [[ -z "${NO_COLOR:-}" ]] && ui_color; node_rows | print_table 3 ;;
     __codes)            nodes | cut -f1 ;;
     -*)                 ui_unknown twin "$cmd" ;;
     *)
