@@ -36,3 +36,38 @@ def test_esc_quits(sb):
     t = start(sb)
     t.key("esc")
     assert t.wait_exit() == 0
+
+
+def test_tab_ticks_with_a_box_and_enter_opens_the_ticked(sb):
+    t = start(sb)
+    assert "[ ]" in (t.line_with("alpha") or ""), t.text()
+    t.key("down", "tab")
+    t.wait(lambda t: "[✓]" in (t.line_with("beta") or ""), what="beta ticked")
+    assert "[ ]" in (t.line_with("alpha") or ""), t.text()
+    t.key("up", "enter")
+    t.wait_for("beta → VS Code")
+    assert "alpha → " not in t.text(), t.text()
+    t.wait_exit()
+
+
+def test_ctrl_x_hint_counts_the_ticked_once(sb):
+    t = start(sb)
+    t.key("tab")
+    t.wait_for("close 1 ticked")
+    t.settle()
+    t.key("down", "tab")
+    t.wait_for("close 2 ticked")
+    t.wait_for("open 2 ticked")
+    assert t.text().count("ticked") == 2, t.text()   # the hint doesn't pile up
+    t.key("esc")
+    t.wait_exit()
+
+
+def test_down_right_after_tab_is_kept(sb):
+    t = start(sb)
+    t.key("tab", "down")                         # quicker than the reload: the cursor still moves on
+    t.wait(lambda t: "[✓]" in (t.line_with("alpha") or ""), what="alpha ticked")
+    t.settle()
+    assert "beta" in t.cursor_line(), t.text()
+    t.key("esc")
+    t.wait_exit()
