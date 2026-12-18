@@ -290,8 +290,8 @@ pick_profile() {
 # The picker's key hints: ctrl-x says what it does to the ticked rows.
 pick_keys() {   # [n]: the template with "%n" for some ticked (tab's ui_tick_key fills it in)
   local n=${1-$(ui_tick_count "${IP:-}/on")} x
-  if [[ $(ip_get tab) == hidden ]]; then x="ctrl-x: unhide"; [[ $n != 0 ]] && x="ctrl-x: unhide selected ($n)"
-  else x="ctrl-x: hide"; [[ $n != 0 ]] && x="ctrl-x: hide selected ($n)"; fi
+  if [[ $(ip_get tab) == hidden ]]; then x="ctrl-x: unhide"; [[ $n != 0 ]] && x="ctrl-x: unhide $n ticked"
+  else x="ctrl-x: hide"; [[ $n != 0 ]] && x="ctrl-x: hide $n ticked"; fi
   printf '%s' "enter: switch · ctrl-r: refresh + switch · ctrl-d: make default · tab: tick · $x · ←→: shown / hidden · alt-s/alt-←→: sort by column · esc: cancel"
 }
 # The header: the two tabs (the open one lit up), the keys, the column titles under them.

@@ -197,7 +197,7 @@ def test_pods_tick_then_ctrl_x_hides_the_app_and_stays_open(sb):
     t.key("down")
     t.key("tab")
     t.wait_for("[✓]")
-    t.wait_for("hide selected (1)")
+    t.wait_for("hide 1 ticked")
     t.key("ctrl-x")
     t.wait_for("Hid web")
     t.wait_gone("web-7d4b9c-fghij")

@@ -44,9 +44,9 @@ def test_tab_ticks_and_ctrl_x_hides_the_ticked(sb):
     t = start(sb)
     t.key("tab")
     t.wait_for("[✓]")
-    t.wait_for("hide selected (1)")
+    t.wait_for("hide 1 ticked")
     t.key("down", "tab")
-    t.wait_for("hide selected (2)")
+    t.wait_for("hide 2 ticked")
     t.key("ctrl-x")
     t.wait_for("Hid 2 contexts")
     assert sorted(hidden(sb)) == ["data-prod", "shop-dev"]
@@ -132,10 +132,10 @@ def test_kx_ns_ctrl_x_hides_a_namespace(sb):
     t.wait_for("kube-system")
     t.settle()
     t.key("tab")                                 # the first row: default
-    t.wait_for("hide selected (1)")
+    t.wait_for("hide 1 ticked")
     t.settle()
     t.key("down", "tab")
-    t.wait_for("hide selected (2)")
+    t.wait_for("hide 2 ticked")
     t.settle()
     t.key("ctrl-x")
     t.wait_for("Hid 2 namespaces on shop-dev")
@@ -157,7 +157,7 @@ def test_kx_ns_ticks_stay_drawn_after_ctrl_d(sb):
     t.wait_for("kube-system")
     t.settle()
     t.key("tab")                                 # default, ticked
-    t.wait_for("hide selected (1)")
+    t.wait_for("hide 1 ticked")
     t.settle()
     t.key("down", "ctrl-d")                      # the list is drawn again: the tick still shows
     t.wait_for("Default namespace")
@@ -173,7 +173,7 @@ def test_down_right_after_tab_is_kept(sb):
     t.key("tab")
     time.sleep(0.15)
     t.key("up")                                  # while the tick is still working: the cursor still moves
-    t.wait_for("hide selected (1)")
+    t.wait_for("hide 1 ticked")
     t.settle()
     assert t.cursor_line() != first, t.text()
     t.key("esc")

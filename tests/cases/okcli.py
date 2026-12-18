@@ -104,10 +104,10 @@ def test_tab_ticks_and_ctrl_x_hides_the_ticked(sb):
     t = start(sb)
     t.key("tab")
     t.wait_for("[✓]")
-    t.wait_for("ctrl-x hide selected (1)")
+    t.wait_for("ctrl-x hide 1 ticked")
     t.settle()                                   # the ticked row is drawn before ↓ moves on
     t.key("down", "tab")
-    t.wait_for("ctrl-x hide selected (2)")
+    t.wait_for("ctrl-x hide 2 ticked")
     t.settle()
     t.key("ctrl-x")
     t.wait_for("hid 2 profiles")

@@ -313,8 +313,8 @@ pick_ctx() {
 ctx_header() {
   local t nh all base x0 xs n
   t=$(ip_get tab)
-  if [[ $t == hidden ]]; then x0="ctrl-x: unhide" xs="ctrl-x: unhide selected (%n)"
-  else x0="ctrl-x: hide" xs="ctrl-x: hide selected (%n)"; fi
+  if [[ $t == hidden ]]; then x0="ctrl-x: unhide" xs="ctrl-x: unhide %n ticked"
+  else x0="ctrl-x: hide" xs="ctrl-x: hide %n ticked"; fi
   base="enter: switch · alt-enter: switch + namespace · ctrl-d: make default · ctrl-l: change sign-in · tab: tick · %X · ←→: shown / hidden · alt-s/alt-←→: sort by column · esc: cancel"
   printf '%s' "${base/\%X/$x0}" >"$IP/keys.none"; printf '%s' "${base/\%X/$xs}" >"$IP/keys.some"
   all=$(ctx_names | grep -c .); nh=$(tab_names hidden | grep -c .)
@@ -658,8 +658,8 @@ ns_rows() {
 ns_header() {
   local t n x xs nh
   t=$(ip_get tab); n=$(ui_tick_count "$IP/on"); nh=$(awk 'NR == FNR { h[$0] = 1; next } $0 in h { n++ } END { print n + 0 }' <(hidden_ns "$KX_NS_CTX") "$KX_NS_LIST")
-  if [[ $t == hidden ]]; then x="ctrl-x: unhide" xs="ctrl-x: unhide selected (%n)"
-  else x="ctrl-x: hide" xs="ctrl-x: hide selected (%n)"; fi
+  if [[ $t == hidden ]]; then x="ctrl-x: unhide" xs="ctrl-x: unhide %n ticked"
+  else x="ctrl-x: hide" xs="ctrl-x: hide %n ticked"; fi
   local base="enter: use · ctrl-d: make default · tab: tick · %X · ←→: shown / hidden · esc: cancel" above
   above=$(ui_tabs "$([[ $t == hidden ]] && echo 1 || echo 0)" "shown $(( $(grep -c . "$KX_NS_LIST") - nh ))" "hidden $nh")
   ui_put "$IP/keys.none" "${base/\%X/$x}"; ui_put "$IP/keys.some" "${base/\%X/$xs}"; ui_put "$IP/above" "$above"   # for tab (ui_tick_key)

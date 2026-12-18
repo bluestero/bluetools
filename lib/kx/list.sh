@@ -96,8 +96,8 @@ list_hints() {
     local n; n=$(ui_tick_count "$S/ticked")
     h+=" · tab: tick · "
     if (( changes )); then :
-    elif [[ $ptab == hidden ]]; then if (( n )); then h+="ctrl-x: unhide selected ($n) · "; else h+="ctrl-x: unhide · "; fi
-    elif (( n )); then h+="ctrl-x: hide selected ($n) · "; else h+="ctrl-x: hide · "; fi
+    elif [[ $ptab == hidden ]]; then if (( n )); then h+="ctrl-x: unhide $n ticked · "; else h+="ctrl-x: unhide · "; fi
+    elif (( n )); then h+="ctrl-x: hide $n ticked · "; else h+="ctrl-x: hide · "; fi
     h+="←→: shown / hidden"
   fi
   h+=$'\n'
