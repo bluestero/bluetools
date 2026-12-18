@@ -174,3 +174,89 @@ def test_pods_forward_wrong_port_asks_again_with_the_reason(sb):
     assert not any("port-forward" in c for c in sb.calls("kubectl"))
     t.key("esc")
     t.wait_exit()
+
+
+# ------------------------------------------------------- kx pods: hidden tab
+def pods_two_apps(sb):
+    kube(sb)
+    sb.write(sb.fix + "/kubectl-get-pods", """
+        NAME              READY   STATUS    RESTARTS   AGE
+        api-5f6c7d-xyzwq  1/1     Running   0          5m
+        web-7d4b9c-abcde  1/1     Running   0          5m
+        web-7d4b9c-fghij  1/1     Running   0          5m
+        """)
+    t = Term([KX, "pods", "-n", "web"], sb.env)
+    t.wait_for("web-7d4b9c-abcde")
+    t.settle()
+    return t
+
+
+def test_pods_tick_then_ctrl_x_hides_the_app_and_stays_open(sb):
+    t = pods_two_apps(sb)
+    assert "[ ]" in (t.line_with("api-5f6c7d-xyzwq") or ""), "every row starts with a box"
+    t.key("down")
+    t.key("tab")
+    t.wait_for("[✓]")
+    t.wait_for("hide selected (1)")
+    t.key("ctrl-x")
+    t.wait_for("Hid web")
+    t.wait_gone("web-7d4b9c-fghij")
+    t.settle()                 # fzf --track drops keys while it reloads
+    assert t.alive(), "the list should stay open"
+    assert "api-5f6c7d-xyzwq" in t.text()
+    assert "hidden 2" in t.flat(), t.text()
+    assert (sb.read("~/.config/kx/hidden-pods") or "").split() == ["shop-dev", "web", "web"]
+    t.key("right")
+    t.wait_for("web-7d4b9c-fghij")
+    t.settle()
+    assert "api-5f6c7d-xyzwq" not in t.text(), "the hidden tab shows only hidden pods"
+    t.key("ctrl-x")
+    t.wait_for("Showing web again")
+    t.wait_for("nothing hidden here")
+    assert (sb.read("~/.config/kx/hidden-pods") or "").strip() == ""
+    t.key("esc")
+    t.wait_exit()
+
+
+def test_pods_hidden_namespace_left_out_of_every_namespace(sb):
+    kube(sb)
+    sb.write(sb.fix + "/kubectl-get-pods", """
+        NAMESPACE     NAME              READY   STATUS    RESTARTS   AGE
+        kube-system   coredns-5d78-qwert  1/1   Running   0          5m
+        web           web-7d4b9c-abcde  1/1     Running   0          5m
+        """)
+    sb.write("~/.config/kx/hidden-ns", "shop-dev kube-system\n")
+    t = Term([KX, "pods", "-A"], sb.env)
+    t.wait_for("web-7d4b9c-abcde")
+    t.settle()
+    assert "coredns" not in t.text(), t.text()
+    assert "1 hidden" in t.flat(), t.text()
+    t.key("esc")
+    t.wait_exit()
+
+
+# ------------------------------------------------------------- kx forwards
+def test_forwards_ctrl_x_stops_one_and_stays_open(sb):
+    import subprocess
+    kube(sb)
+    # a process that shows as "kubectl port-forward ..." (perl renames itself)
+    p = subprocess.Popen(["perl", "-e", '$0 = "kubectl port-forward -n web pod/web-7d4b9c-abcde 18080:80"; sleep 60'])
+    import time
+    for _ in range(50):
+        if open("/proc/%d/cmdline" % p.pid, "rb").read().startswith(b"kubectl "):
+            break
+        time.sleep(0.05)
+    try:
+        t = Term([KX, "forwards"], sb.env)
+        t.wait_for("localhost:18080")
+        t.settle()
+        assert "web-7d4b9c-abcde port 80" in t.text()
+        t.key("ctrl-x")
+        t.wait_for("Stopped localhost:18080")
+        t.wait_gone("web-7d4b9c-abcde port 80")
+        assert t.alive(), "the list should stay open"
+        assert p.wait(timeout=3) is not None
+        t.key("esc")
+        t.wait_exit()
+    finally:
+        p.kill()

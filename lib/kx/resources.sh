@@ -506,28 +506,28 @@ port_busy() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 # kitty can open the port-forward in a new tab, next to this one. Needs the
 # "kx" remote control password in kitty.conf (bluefeels' kitty.conf has it).
 # Run a kx command in a new kitty tab, with this shell's cluster and AWS profile.
-kitty_tab() {   # title keep-focus|focus kx-args...
+kitty_tab() {   # title next|end kx-args...
   [[ -n "${KITTY_WINDOW_ID:-}" && -n "${KITTY_LISTEN_ON:-}" ]] || return 1
   local k; k=$(command -v kitty 2>/dev/null || echo "$HOME/.local/kitty.app/bin/kitty")
   [[ -x "$k" ]] || return 1
-  local title="$1" focus="$2"; shift 2
+  local title="$1" where="$2"; shift 2
   local -a opt=()
-  # keep-focus (port-forward): opens right after the current tab, not at the end
-  [[ "$focus" == keep-focus ]] && opt+=(--keep-focus --location=after)
+  # next (port-forward): opens right after the current tab, not at the end; every tab takes focus
+  [[ "$where" == next ]] && opt+=(--location=after)
   [[ -n "${KUBECONFIG:-}" ]] && opt+=(--env "KUBECONFIG=$KUBECONFIG")
   [[ -n "${AWS_PROFILE:-}" ]] && opt+=(--env "AWS_PROFILE=$AWS_PROFILE")
   "$k" @ --password=kx launch --type=tab --tab-title "$title" "${opt[@]}" "$SELF" "$@" >/dev/null 2>&1
 }
 
 forward_in_tab() {   # ns ref lport remote
-  kitty_tab "⇄ $(short_name "${2#*/}") :$3" keep-focus __forward "$1" "$2" "$3" "$4"
+  kitty_tab "⇄ $(short_name "${2#*/}") :$3" next __forward "$1" "$2" "$3" "$4"
 }
 
 shell_in_tab() {   # ns pod
-  kitty_tab "› $(short_name "$2")" focus __shell "$1" "$2"
+  kitty_tab "› $(short_name "$2")" end __shell "$1" "$2"
 }
 logs_in_tab() {   # ns pod
-  kitty_tab "≡ $(short_name "$2") · ctrl-c: pause" focus __logs "$1" "$2"
+  kitty_tab "≡ $(short_name "$2") · ctrl-c: pause" end __logs "$1" "$2"
 }
 # What runs in that tab. A shell that fails to start keeps the tab open so
 # you can read why.
@@ -553,6 +553,96 @@ forward_screen() {   # ns ref lport remote how-to-stop
     echo; warn "The port-forward stopped (the pod restarted, or the connection dropped)."
     read -r -p "Press enter to close this tab. " _
   fi
+}
+
+# ------------------------------------------------------------- kx forwards ---
+# The port-forwards running now: every kubectl port-forward on this computer, whether kx
+# started it in a kitty tab (kx __forward, the tab's own process) or you did by hand.
+# Rows: kubectl-pid TAB tab-pid (the kx __forward process kitty launched, or empty) TAB cells.
+fw_rows() {
+  local pid ppid args tab a ns ref ports ctx kc in t
+  printf '\t\t%s\n' "${C_BOLD}LOCAL${C_RESET}"$'\x1f'"${C_BOLD}GOES TO${C_RESET}"$'\x1f'"${C_BOLD}NAMESPACE${C_RESET}"$'\x1f'"${C_BOLD}CONTEXT${C_RESET}"$'\x1f'"${C_BOLD}RUNS IN${C_RESET}"
+  declare -A par=() cmd=()
+  while read -r pid ppid args; do par[$pid]=$ppid cmd[$pid]=$args; done < <(ps -eo pid=,ppid=,args= 2>/dev/null)
+  for pid in "${!cmd[@]}"; do
+    read -r -a a <<<"${cmd[$pid]}"
+    [[ ${a[0]##*/} == kubectl && " ${a[*]:1} " == *" port-forward "* ]] || continue
+    # its kx __forward ancestor (the kitty tab), if any
+    tab="" t=${par[$pid]:-}
+    while [[ -n $t && $t != 0 && $t != 1 ]]; do
+      [[ ${cmd[$t]:-} == *" __forward "* ]] && { tab=$t; break; }
+      t=${par[$t]:-}
+    done
+    a=("${a[@]:1}")
+    ns="–" ref="" ports="" ctx=""   # no -n: its context's namespace
+    while (( ${#a[@]} )); do
+      case ${a[0]} in
+        -n|--namespace) ns=${a[1]:-}; a=("${a[@]:1}") ;;
+        --namespace=*) ns=${a[0]#*=} ;;
+        --context) ctx=${a[1]:-}; a=("${a[@]:1}") ;;
+        --context=*) ctx=${a[0]#*=} ;;
+        -*|port-forward) ;;
+        *) if [[ -z $ref ]]; then ref=${a[0]}
+           elif [[ ${a[0]} =~ ^[0-9]*:?[0-9]+$ ]]; then ports+="${ports:+ }${a[0]}"; fi ;;
+      esac
+      a=("${a[@]:1}")
+    done
+    if [[ -z $ctx ]] && declare -F kube_cc >/dev/null; then   # from the KUBECONFIG it runs with
+      kc=$(tr '\0' '\n' <"/proc/$pid/environ" 2>/dev/null | sed -n 's/^KUBECONFIG=//p')
+      ctx=$(kube_cc "${kc:-$HOME/.kube/config}" 2>/dev/null)
+    fi
+    [[ $ref == */* ]] || ref="pod/$ref"
+    if [[ -n $tab ]]; then in="its own tab"; else in="${C_DIM}a terminal (stop it there)${C_RESET}"; fi
+    local l r p goes="" loc=""
+    for p in $ports; do
+      l=${p%%:*} r=${p#*:}; [[ -z $l ]] && l="?"   # ":80" picks a free port: only kubectl knows it
+      loc+="${loc:+ }localhost:$l" goes+="${goes:+, }$r"
+    done
+    printf '%s\t%s\t%s\n' "$pid" "$tab" "${C_BOLD}${loc:-?}${C_RESET}"$'\x1f'"${ref#*/} port ${goes:-?}"$'\x1f'"$ns"$'\x1f'"${ctx:-?}"$'\x1f'"$in"
+  done
+}
+
+fw_alive() { local st; st=$(ps -o stat= -p "$1" 2>/dev/null); [[ -n $st && $st != Z* ]]; }   # a dead one not reaped yet is gone
+
+# Talks to kitty like kitty_tab (below): the "kx" remote control password.
+fw_kitty() {
+  [[ -n "${KITTY_LISTEN_ON:-}" ]] || return 1
+  local k; k=$(command -v kitty 2>/dev/null || echo "$HOME/.local/kitty.app/bin/kitty")
+  [[ -x "$k" ]] || return 1
+  "$k" @ --password=kx "$@" >/dev/null 2>&1
+}
+
+# kx forwards                 the list: enter goes to its tab, ctrl-x stops it
+# kx forwards __stop <kpid> <tab-pid>   (the list's ctrl-x; prints fzf actions)
+cmd_forwards() {
+  case "${1:-}" in
+    __rows) fw_rows; return ;;
+    __stop)
+      local kpid=$2 tpid=${3:-} what i
+      what=$(fw_rows | awk -F'\t' -v p="$kpid" '$1 == p { print $3; exit }' | sed 's/\x1b\[[0-9;]*m//g' | awk -F'\037' '{ print $1 " → " $2 }')
+      if [[ -n $tpid ]] && fw_kitty close-window --match "pid:$tpid"; then :
+      else kill "$kpid" 2>/dev/null; fi
+      for (( i = 0; i < 20; i++ )); do fw_alive "$kpid" || break; sleep 0.1; done
+      if fw_alive "$kpid"; then ui_toast "${C_RED}✗ $what is still running${C_RESET}"
+      else ui_toast "${C_GREEN}✓${C_RESET} Stopped $what"; fi
+      [[ -n ${UI_SORT_DIR:-} ]] && printf '+%s' "$(ui_live_reload "${FZF_POS:-1}")"
+      return ;;
+  esac
+  local rows n
+  rows=$(fw_rows); n=$(( $(grep -c . <<<"$rows") - 1 ))
+  if (( n == 0 )); then info "No port-forwards running. Start one: kx pods (ctrl-f) or kx services."; return 0; fi
+  if ! interactive || ! ui_fzf_at_least 0.63; then
+    cut -f3- <<<"$rows" | ui_table "kx · port-forwards" "$n running"; return 0
+  fi
+  local q out kpid tpid; q=$(printf %q "$SELF")
+  out=$(printf '%s\n' "$rows" | ui_fzf 'kx · port-forwards' --sortable --toast --header-lines=1 \
+    --delimiter=$'\t' --with-nth=3 --with-shell='bash -c' --live-rows="$q forwards __rows" \
+    --header='enter: go to its tab · ctrl-x: stop it · esc: quit' --bind="$(ui_live_onload 1)" \
+    --bind="ctrl-x:transform:[ -n {1} ] && $q forwards __stop {1} {2}") || return 0
+  IFS=$'\t' read -r kpid tpid _ <<<"$out"
+  [[ -n $kpid ]] || return 0
+  if [[ -z $tpid ]]; then info "That one runs in a terminal kx didn't open: find it there (ctrl-c stops it)."; return 0; fi
+  fw_kitty focus-window --match "pid:$tpid" || warn "Couldn't reach kitty. Reload its config (ctrl+shift+F5), then try again."
 }
 
 # kx forward <pod|svc/name|deploy/name> [[local:]remote]

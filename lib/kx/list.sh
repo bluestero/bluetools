@@ -32,7 +32,7 @@ list_dump() { local v; for v in "$@"; do printf '%s=%q\n' "$v" "${!v}"; done; }
 # state that's on screen.
 list_save() {   # writes vars
   local to="$S/vars"; [[ -n "${LIST_JOB:-}" ]] && to="$S/vars.after"
-  list_dump all changes can_edit can_delete mode pending saved_q >"$to.new" 2>/dev/null &&
+  list_dump all changes can_edit can_delete mode pending saved_q ptab >"$to.new" 2>/dev/null &&
     mv "$to.new" "$to"
 }
 list_load() { . "$S/conf"; . "$S/vars"; }
@@ -68,7 +68,11 @@ list_cb_cmd() { printf '%q __list %q' "$SELF" "$S"; }   # how fzf calls back
 
 list_where() {
   local w
-  if (( all )); then w="every namespace"; else w="namespace $ns"; fi
+  if (( all )); then
+    w="every namespace"
+    local h; h=$(list_hidden_ns | grep -cvxF -- "$ns")
+    (( h )) && w+=" ($h hidden: kx ns)"
+  else w="namespace $ns"; fi
   if [[ -n "$of" ]]; then w+=" · pods of $of"; elif [[ -n "$selector" ]]; then w+=" · $selector"; fi
   (( changes )) && w+=" · CHANGES ON"
   printf '%s' "kx · $kind · $(current_ctx) · $w"
@@ -87,7 +91,16 @@ list_hints() {
     (( can_edit && scale )) && h+=" · ctrl-s: scale"
     h+=$'\n'
   fi
-  h+="$header"$'\n'
+  h+="$header"
+  if (( hide_on )); then
+    local n; n=$(ui_tick_count "$S/ticked")
+    h+=" · tab: tick · "
+    if (( changes )); then :
+    elif [[ $ptab == hidden ]]; then if (( n )); then h+="ctrl-x: unhide selected ($n) · "; else h+="ctrl-x: unhide · "; fi
+    elif (( n )); then h+="ctrl-x: hide selected ($n) · "; else h+="ctrl-x: hide · "; fi
+    h+="←→: shown / hidden"
+  fi
+  h+=$'\n'
   h+="ctrl-p: $pane_word pane · "
   if (( all )); then h+="ctrl-a: just namespace $ns · "; else h+="ctrl-a: every namespace · "; fi
   h+="ctrl-d: default namespace · "
@@ -96,7 +109,14 @@ list_hints() {
   printf '%s' "$h"
 }
 list_max() { echo $(( $(ui_cols) * 45 / 100 - 8 )); }
-list_header() { ui_sort_keys "$(list_hints)" "" "$(list_max)"; }   # the column titles stay under it
+list_header() { ui_sort_keys "$(list_hints)" "$(list_tabs)" "$(list_max)"; }   # the column titles stay under it
+
+# The pods list's two tabs over the keys: shown and hidden pods (counts from list_filter).
+list_tabs() {
+  (( hide_on )) || return 0
+  local n m; read -r n m <"$S/counts" 2>/dev/null
+  ui_tabs "$([[ $ptab == hidden ]] && echo 1 || echo 0)" "shown ${n:-0}" "hidden ${m:-0}"
+}
 
 # Questions are lib/inplace.sh's (ip_confirm / ip_ask / ip_reask); the list gives them
 # its storage (list_cb: ip_get / ip_set go to the vars file) and the PROD badge above them.
@@ -130,7 +150,8 @@ list_rows() {   # prints the rows (header line first); keeps a copy for relaunch
   out=$(RES_SELECTOR="$selector" res_rows "$kind" "$all" "$ns"); rc=$?
   if (( rc == 2 )); then out=$'\t\t'"  (no $kind here)"; fi
   (( rc == 1 )) && out=$'\t\t'"  (couldn't list $kind: see kx doctor)"
-  printf '%s\n' "$out" | tee "$S/rows.new" | ui_sort_feed && mv "$S/rows.new" "$S/rows"   # in the column sort
+  printf '%s\n' "$out" >"$S/raw"
+  list_filter <"$S/raw" | tee "$S/rows.new" | ui_sort_feed && mv "$S/rows.new" "$S/rows"   # in the column sort
 }
 # Always the LAST action in a chain: with --track --id-nth, fzf drops actions after a reload.
 # It also ignores keys until the reload is done, so a background job (a reload nobody
@@ -142,6 +163,70 @@ list_reload() {
     rm -f "$f"
   fi
   printf 'reload(%s rows)' "$(list_cb_cmd)"
+}
+
+# The rows last fetched, filtered again (a tick, the other tab): no kubectl. Made here,
+# before the header that shows their counts: fzf doesn't wait for a reload's command.
+list_reload_now() {
+  local f; f=$(mktemp "$S/reload.XXXXXX") || return 0
+  list_filter <"$S/raw" | tee "$S/rows.new" | ui_sort_feed >"$f" && mv "$S/rows.new" "$S/rows"
+  printf 'reload(cat %q; rm -f %q)' "$f" "$f"
+}
+
+# Hidden namespaces and pods. Namespaces are hidden in kx ns (bin/kx: hidden_ns); a list of
+# every namespace leaves them out, but for the one this list is on. Pods are hidden by app
+# (the pod name without the endings Kubernetes adds), per context and namespace.
+KX_HIDDEN_PODS="${XDG_CONFIG_HOME:-$HOME/.config}/kx/hidden-pods"
+list_hidden_ns() { declare -F hidden_ns >/dev/null && hidden_ns "$(current_ctx)"; return 0; }
+# web-7d4b9c-abcde -> web (deployment) · cron-28912345-abcde -> cron (job) · db-0 -> db
+pod_app() { sed -E 's/-[a-z0-9]{6,10}-[a-z0-9]{5}$//; t; s/-[0-9]{8,}-[a-z0-9]{5}$//; t; s/-[a-z0-9]{5}$//; t; s/-[0-9]+$//'; }
+hidden_apps() {   # context -> "namespace app" lines
+  [[ -r $KX_HIDDEN_PODS ]] && awk -v c="$1" '$1 == c && NF >= 3 { print $2, $3 }' "$KX_HIDDEN_PODS"; return 0
+}
+hidden_apps_set() {   # hide|show context then "namespace app" lines on stdin
+  local f=$KX_HIDDEN_PODS; mkdir -p "${f%/*}"; touch "$f"
+  local these; these=$(awk -v c="$2" 'NF == 2 { print c, $1, $2 }')
+  if [[ $1 == hide ]]; then { cat "$f"; printf '%s\n' "$these"; } | awk 'NF && !seen[$0]++' >"$f.new"
+  else grep -vxF -- "$these" "$f" >"$f.new"; fi
+  mv -f "$f.new" "$f"
+}
+
+# Rows in (ns TAB name TAB cells) -> the rows this list shows. The pods list also gets
+# its [ ] / [✓] cell, the open tab's rows only, and the tab counts in $S/counts.
+list_filter() {
+  local in hns="" hp="" apps on
+  in=$(cat)
+  (( all )) && hns=$(list_hidden_ns | grep -vxF -- "$ns")
+  if (( ! hide_on )); then
+    [[ -n $hns ]] || { printf '%s\n' "$in"; return; }
+    awk -F'\t' -v h="$hns" 'BEGIN { n = split(h, a, "\n"); for (i = 1; i <= n; i++) H[a[i]] = 1 } $1 == "" || !($1 in H)' <<<"$in"
+    return
+  fi
+  hp=$(hidden_apps "$(current_ctx)")
+  apps=$(cut -f2 <<<"$in" | pod_app)
+  on="$C_GREEN[✓]$C_RESET"
+  paste -d'\t' <(printf '%s\n' "$apps") <(printf '%s\n' "$in") |
+    awk -F'\t' -v OFS='\t' -v h="$hns" -v hp="$hp" -v tab="${ptab:-shown}" -v on="$on" -v cnt="$S/counts" \
+      -v tf="$S/ticked" -v none="  (nothing hidden here · ctrl-x on the shown tab hides a pod's app)" '
+      BEGIN {
+        n = split(h, a, "\n"); for (i = 1; i <= n; i++) H[a[i]] = 1
+        n = split(hp, a, "\n"); for (i = 1; i <= n; i++) P[a[i]] = 1
+        while ((getline l < tf) > 0) T[l] = 1
+      }
+      {
+        app = $1; ns = $2; name = $3; cells = $0; sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", cells)
+        if (ns == "" && name == "") { if (index(cells, "\037")) cells = "\037" cells; print "", "", cells; next }
+        if (ns in H) next
+        hid = ((ns " " app) in P)
+        if (hid) m++; else s++
+        if ((tab == "hidden") != hid) next
+        shown++
+        print ns, name, ((ns "/" name) in T ? on : "[ ]") "\037" cells
+      }
+      END {
+        printf "%d %d\n", s, m > cnt
+        if (tab == "hidden" && !shown) print "", "", none
+      }'
 }
 
 # Where a row is in the list as fzf shows it for this filter (1 = top).
@@ -195,7 +280,8 @@ list_main() {
   (( rc == 0 )) || return 1
 
   if ! interactive; then   # piped / no fzf: an exact name still works, else print the list
-    local line sel_ns name
+    local line sel_ns name hide_on=0
+    rows=$(list_filter <<<"$rows")
     line=$(awk -F'\t' -v q="$query" 'NR > 1 && $2 == q { print $1 "\t" $2; exit }' <<<"$rows")
     if [[ -n "$query" && -n "$line" ]]; then
       IFS=$'\t' read -r sel_ns name <<<"$line"
@@ -209,8 +295,13 @@ list_main() {
   fi
   list_fzf_ok || die "kx lists need fzf $LIST_FZF_MIN or newer (you have $(fzf --version | awk '{print $1}')). Install it with: tk install fzf"
 
-  list_dump kind ns selector of header pane act scale wkind pane_word >"$S/conf"
+  # the pods list (not a workload's pods) has a hidden tab: tab ticks, ctrl-x hides
+  local hide_on=0 ptab=shown
+  [[ $kind == pods && $act == pods && -z $selector ]] && hide_on=1
+  list_dump kind ns selector of header pane act scale wkind pane_word hide_on >"$S/conf"
   list_save
+  printf '%s\n' "$rows" >"$S/raw"
+  rows=$(list_filter <<<"$rows")
   printf '%s\n' "$rows" >"$S/rows"
 
   # A filter that matches one row runs it straight away (kx pods api -> its logs).
@@ -239,7 +330,9 @@ list_main() {
       # the key hints re-wrap for the room the pane leaves (fzf has moved it by then)
     )
     local k
-    for k in enter esc y n ctrl-p ctrl-r ctrl-f ctrl-s ctrl-l ctrl-a ctrl-d ctrl-e ctrl-o ctrl-x; do
+    local -a keys=(enter esc y n ctrl-p ctrl-r ctrl-f ctrl-s ctrl-l ctrl-a ctrl-d ctrl-e ctrl-o ctrl-x)
+    (( hide_on )) && keys+=(tab left right)
+    for k in "${keys[@]}"; do
       binds+=(--bind "$k:transform:$cb key $k {1} {2} {q}")
     done
     out=$(ui_fzf "$(list_where)" "${look[@]}" \
@@ -289,6 +382,7 @@ list_pods_of() {   # ns kind name: the list of a workload's pods
 list_cb() {
   S="$1"; local ev="$2"; shift 2
   local kind ns selector of header pane act scale wkind pane_word all changes can_edit can_delete mode pending saved_q
+  local hide_on=0 ptab=shown
   list_load
   # lib/inplace.sh's questions keep mode / pending / saved_q in the vars file (so a background
   # job's change waits for the list, see list_save); the rest are files in $S
@@ -346,6 +440,8 @@ list_key() {   # key ns name query
       case "$key" in
         enter) list_answer "$q" ;;
         esc) list_restore "${C_DIM}Nothing done.${C_RESET}" toast ;;
+        left) echo backward-char ;;
+        right) echo forward-char ;;
       esac
       return ;;
     busy)   # looking something up before a question
@@ -360,6 +456,12 @@ list_key() {   # key ns name query
             fzj "$(fz change-border-label " $(list_where) ")" "$(fz change-header "$(list_header)")" "$(list_reload)"; return ;;
     ctrl-p) list_pane step; return ;;
     ctrl-e) list_toggle_changes "$rns" "$name"; return ;;
+    left|right)   # shown <-> hidden: the ticks go
+      (( hide_on )) || return 0
+      [[ $ptab == hidden ]] && ptab=shown || ptab=hidden
+      : >"$S/ticked"; list_save
+      local r; r=$(list_reload_now)
+      fzj "$(fz change-header "$(list_header)")" "first" "$r"; return ;;
     ctrl-d) if [[ -z "$rns" ]]; then list_footer "${C_YELLOW}This row isn't in a namespace.${C_RESET}" toast
             elif set_default_ns "$(current_ctx)" "$rns"; then
               list_footer "${C_GREEN}✓${C_RESET} Default namespace on $(current_ctx) is now $rns · new terminals use it" toast
@@ -368,6 +470,15 @@ list_key() {   # key ns name query
   esac
   [[ -n "$name" ]] || return 0   # empty list: nothing to act on
   saved_q=$q
+
+  if (( hide_on )); then
+    case "$key" in
+      tab) ui_tick_flip "$S/ticked" "$rns/$name"
+           local r; r=$(list_reload_now)
+           fzj "$(fz change-header "$(list_header)")" "$r"; return ;;
+      ctrl-x) (( changes )) || { list_hide "$rns" "$name"; return; } ;;
+    esac
+  fi
 
   if (( changes )); then
     case "$key" in
@@ -393,6 +504,27 @@ list_key() {   # key ns name query
     single-restart:enter) list_confirm "Restart $name? Its pods are replaced one at a time, so it stays up." "run" ;;
     single-*:enter) echo "print(@kx:run)+accept" ;;
   esac
+}
+
+# ctrl-x in the pods list: hide the ticked pods' apps (or the row's), or on the hidden tab
+# show them again. Stays open; says what happened in the footer.
+list_hide() {   # ns name (the cursor row)
+  local apps ctx what
+  ctx=$(current_ctx)
+  if [[ -s $S/ticked ]]; then apps=$(awk -F/ '{ print $1 }' "$S/ticked" | paste -d' ' - <(cut -d/ -f2- "$S/ticked" | pod_app))
+  else apps="$1 $(pod_app <<<"$2")"; fi
+  apps=$(sort -u <<<"$apps")
+  what=$(cut -d' ' -f2 <<<"$apps" | sort -u | paste -sd, - | sed 's/,/, /g')
+  if [[ $ptab == hidden ]]; then
+    hidden_apps_set show "$ctx" <<<"$apps"
+    what="${C_GREEN}✓${C_RESET} Showing $what again"
+  else
+    hidden_apps_set hide "$ctx" <<<"$apps"
+    what="${C_GREEN}✓${C_RESET} Hid $what · its pods are on the hidden tab (→)"
+  fi
+  : >"$S/ticked"
+  local r; r=$(list_reload_now)
+  fzj "$(fz change-header "$(list_header)")" "$(list_footer "$what" toast)" "$r"
 }
 
 # y on a yes/no question.

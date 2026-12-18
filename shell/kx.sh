@@ -48,12 +48,12 @@ _kx_complete() {
   local cur prev cmds
   cur="${COMP_WORDS[COMP_CWORD]}"
   prev="${COMP_WORDS[COMP_CWORD-1]}"
-  cmds="ls status current ns off default exec pods why logs shell deploys restart configs secrets services forward events top get changes sync ignore unignore rm tidy link unlink rename doctor help"
+  cmds="ls status current ns off default exec pods why logs shell deploys restart configs secrets services forward forwards events top get changes sync ignore unignore hide unhide hidden rm tidy link unlink rename doctor help"
   if [ "$COMP_CWORD" -eq 1 ]; then
     COMPREPLY=($(compgen -W "$cmds $(command kx __names 2>/dev/null)" -- "$cur"))
   elif [ "$COMP_CWORD" -eq 2 ]; then
     case "$prev" in
-      default|link|unlink|rename|exec|rm|ignore)
+      default|link|unlink|rename|exec|rm|ignore|hide)
         COMPREPLY=($(compgen -W "$(command kx __names 2>/dev/null)" -- "$cur")) ;;
       logs|shell|forward|why)
         COMPREPLY=($(compgen -W "$(timeout 3 kubectl get pods -o name 2>/dev/null | sed 's|^pod/||')" -- "$cur")) ;;
@@ -62,6 +62,7 @@ _kx_complete() {
       top) COMPREPLY=($(compgen -W "pods nodes" -- "$cur")) ;;
       get) COMPREPLY=($(compgen -W "$(timeout 3 kubectl api-resources --verbs=list -o name 2>/dev/null | sed 's/\..*//')" -- "$cur")) ;;
       unignore) COMPREPLY=($(compgen -W "$(sed 's/#.*//' "${XDG_CONFIG_HOME:-$HOME/.config}/kx/ignore" 2>/dev/null | awk 'NF { print $1 }')" -- "$cur")) ;;
+      unhide) COMPREPLY=($(compgen -W "$(cat "${XDG_CONFIG_HOME:-$HOME/.config}/kx/hidden" 2>/dev/null)" -- "$cur")) ;;
       sync) COMPREPLY=($(compgen -W "$(command okcli __names 2>/dev/null)" -- "$cur")) ;;
     esac
   elif [ "$COMP_CWORD" -eq 3 ] && [ "${COMP_WORDS[1]}" = link ]; then
