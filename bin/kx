@@ -358,14 +358,14 @@ link_cell() {   # profile
     { print }' "$UI_SORT_DIR/cells" | ui_live_feed
 }
 # Each profile's table laid out ahead, in the background on a copy of the list's state, so the
-# first ←→ onto it is as quick as the next ones (link_key shows $IP/lv.*.view).
+# first ←→ onto it is as quick as the next ones (link_key shows $IP/lv.<link_id>.*.view).
 link_warm() {   # all(0|1)
-  local all=$1 st="" cols=${FZF_COLUMNS:-0}; [[ -f $UI_SORT_DIR/state ]] && st=$(<"$UI_SORT_DIR/state")
+  local all=$1 st="" cols=${FZF_COLUMNS:-0} id; id=$(ip_get link_id); [[ -f $UI_SORT_DIR/state ]] && st=$(<"$UI_SORT_DIR/state")
   (
     d=$(mktemp -d) && cp -a "$UI_SORT_DIR/." "$d/" || exit 0
     UI_SORT_DIR=$d; i=0
     while IFS= read -r p; do
-      v="$IP/lv.$all.$i.$cols.${st//[^a-z0-9]/_}"; i=$((i + 1))
+      v="$IP/lv.$id.$all.$i.$cols.${st//[^a-z0-9]/_}"; i=$((i + 1))
       [[ -s $v.view ]] && continue
       link_cell "$p" >/dev/null; ui_sort_render >"$v.view.x" && cp -f "$d/title" "$v.title.x" &&
         mv -f "$v.title.x" "$v.title" && mv -f "$v.view.x" "$v.view"
@@ -385,7 +385,7 @@ link_key() {   # key
       ip_set link_val "${c[i]}"
       # each profile's table is laid out once, then shown again from $IP (for this width and sort)
       local st="" v; [[ -f $UI_SORT_DIR/state ]] && st=$(<"$UI_SORT_DIR/state")
-      v="$IP/lv.$all.$i.${FZF_COLUMNS:-0}.${st//[^a-z0-9]/_}"
+      v="$IP/lv.$(ip_get link_id).$all.$i.${FZF_COLUMNS:-0}.${st//[^a-z0-9]/_}"
       if [[ ! -s $v.view ]]; then
         link_cell "${c[i]}" >/dev/null; ui_sort_render >"$v.view"; cp -f "$UI_SORT_DIR/title" "$v.title"
       else ui_put "$UI_SORT_DIR/title" "$(<"$v.title")"; fi   # the column titles follow (ui_fzf's result: bind)
@@ -500,6 +500,8 @@ cmd_gate() {   # key position row query
       has_okcli || { ui_toast "Changing the sign-in needs okcli's profiles (tk install okcli)"; return; }
       ip_set mode link; ip_set cname "$name"; ip_set cacct "$acct"; ip_set cpos "$pos"
       ip_set link_val "${prof:-}"; ip_set link_all 0; : >"$IP/st"
+      # each ctrl-l lays out its own tables: one made for another row (or before a change) never shows
+      rm -f "$IP"/lv.*; ip_set link_id "$(date +%s%N)"
       okcli __profiles >"$IP/profiles" 2>/dev/null; link_statuses 0   # asked once, not on every ←→
       local r; r=$(link_cell "${prof:-}")   # only its row changes: the rows shown, not made anew
       link_warm 0

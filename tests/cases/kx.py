@@ -1,5 +1,7 @@
 """kx: the context picker, kx sync's checklist and a resource list (kx pods), all on a
 scratch kubeconfig and a fake kubectl / aws (tests/lib/fixture.py). Questions open in the list."""
+import re
+
 from term import Term
 from bluetools_worlds import KX, current_context, kube
 
@@ -57,6 +59,54 @@ def test_prod_default_yes_sets_it_and_stays(sb):
     t.key("esc")
     t.wait_exit()
     assert current_context(sb) == "data-prod"
+
+
+def test_sign_in_change_on_a_second_row_draws_on_that_row(sb):
+    """ctrl-l on one row, then on another: ←→ draws the profile picker on the second row,
+    not where the first one was (each ctrl-l lays out its own tables)."""
+    kube(sb)
+    cfg = sb.read("~/.kube/config")
+    arn = "arn:aws:eks:us-east-1:111111111111:cluster/"   # the account comes from the cluster's ARN
+    cfg = cfg.replace("name: c1\n", f"name: c1\n- cluster: {{server: \"https://127.0.0.1:1\"}}\n  name: {arn}shop-dev-eks\n"
+                      f"- cluster: {{server: \"https://127.0.0.1:1\"}}\n  name: {arn}shop-qa-eks\n")
+    cfg = cfg.replace("{cluster: c1, user: u1, namespace: web}", f"{{cluster: \"{arn}shop-dev-eks\", user: u1, namespace: web}}")
+    cfg = cfg.replace("current-context: shop-dev", f"""- context: {{cluster: "{arn}shop-qa-eks", user: u3}}
+  name: shop-qa
+current-context: shop-dev""")
+    cfg += """- name: u3
+  user:
+    exec:
+      apiVersion: client.authentication.k8s.io/v1beta1
+      command: aws
+      args: [eks, get-token, --cluster-name, shop-qa-eks, --region, us-east-1]
+      env: [{name: AWS_PROFILE, value: shop-dev}]
+"""
+    sb.write("~/.kube/config", cfg)
+    t = Term([KX], sb.env)
+    t.wait_for("shop-qa")
+    t.settle()
+    first = re.search(r"shop-\w+", t.cursor_line()).group(0)
+    t.key("ctrl-l")
+    t.wait_for("Who should")
+    t.key("right")
+    t.wait_for("none, uses AWS_PROFILE")
+    t.key("esc")
+    t.wait_gone("Who should")
+    t.settle()
+    t.key("down")
+    t.settle()
+    second = re.search(r"shop-\w+", t.cursor_line()).group(0)
+    assert second != first and second in ("shop-qa", "shop-dev"), t.text()
+    t.key("ctrl-l")
+    t.wait_for("Who should " + second)
+    t.key("right")
+    t.wait_for("none, uses AWS_PROFILE")
+    t.settle()
+    assert "‹" in t.cursor_line() and second in t.cursor_line(), t.text()
+    row = next(line for line in t.text().splitlines() if re.search(r"\[ \].*" + first + r"\b", line))
+    assert "‹" not in row, "the picker shows on the row changed before:\n" + t.text()
+    t.key("esc", "esc")
+    t.wait_exit()
 
 
 # ------------------------------------------------------------- kx sync
