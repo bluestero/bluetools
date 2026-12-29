@@ -121,6 +121,7 @@ Same words as every toolkit command (`okcli help` shows them all). Anything else
 
 - `okcli refresh` runs `okta-aws-cli web --profile <name> ...` for each profile. The first one
   opens the browser; the rest reuse okta-aws-cli's cached access token, so it's one login.
+  On GNOME the browser comes to the front on that tab (needs the Window Calls extension).
 - Credentials go to `~/.aws/credentials` under each profile's short name, with an expiry stamp
   okcli reads for the SESSION column.
 - Switching (`okcli <profile>`) exports `AWS_PROFILE` in this terminal only.

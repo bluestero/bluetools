@@ -568,7 +568,7 @@ p_gh_job() {   # account (background)
     p_todo "$(ui_toast "✗ gh sign-in didn't start: $(tail -n1 "$log")")"; return
   fi
   p_copy "$code" && copied=" (copied)"
-  for i in xdg-open open; do command -v $i >/dev/null && { $i https://github.com/login/device >/dev/null 2>&1 & break; }; done
+  "${SELF%/*}/../lib/open-tab.py" https://github.com/login/device >/dev/null 2>&1 &
   p_todo "$(ip_fz change-footer "gh sign-in as $a: type $code$copied at github.com/login/device, with the browser signed in as $a")"
   wait "$pid"; rm -f "$IP/gh-login.pid"
   if r=$(gh_login_finish "$a" "$prev" "$users"); then r="✓ $r"; else r="✗ ${r^}"; fi

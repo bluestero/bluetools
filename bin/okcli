@@ -500,14 +500,9 @@ browser_enabled() {
   [[ -r "$OKTA_YAML" ]] && grep -qE '^[[:space:]]*open-browser:[[:space:]]*true' "$OKTA_YAML"
 }
 
-open_url() {
-  local opener
-  for opener in xdg-open open; do
-    command -v "$opener" >/dev/null || continue
-    nohup "$opener" "$1" >/dev/null 2>&1 &
-    return 0
-  done
-  return 1
+open_url() {   # the tab opens in front (lib/open-tab.py)
+  command -v xdg-open >/dev/null || command -v open >/dev/null || return 1
+  nohup "${SELF%/*}/../lib/open-tab.py" "$1" >/dev/null 2>&1 &
 }
 
 # Runs okta-aws-cli once per profile. The first call may open the browser;
