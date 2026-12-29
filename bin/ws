@@ -358,10 +358,10 @@ picker() {
   mapfile -t picked < <(
     picker_rows "$ide" |
       ui_fzf "ws · workspaces" --sortable --delimiter='\t' --with-nth=2 --header-lines=1 --prompt='workspace> ' \
-        --header='enter: open · tab: tick · ←→: IDE · alt-h: hat · ctrl-x: close · esc: quit' \
+        --header='enter: open · tab: tick · shift-tab: tick a range · ←→: IDE · alt-h: hat · ctrl-x: close · esc: quit' \
         --with-shell='bash -c' ${close_bind:+--bind="$close_bind"} "${wcbinds[@]}" \
         --bind="start:+transform:'$SELF' __tabs '$state'" \
-        --bind="tab:transform:$(ui_tick_cmd "$IP") {1}" \
+        --bind="tab:transform:$(ui_tick_cmd "$IP") {1}" --bind="shift-tab:transform:$(ui_tick_range_cmd "$IP") {1} {*1}" \
         --bind="alt-h:execute('$SELF' __hat {1})+execute-silent(rm -f '$IP/cells')+reload('$SELF' __cycle '$state' 0)" \
         --bind="right:transform:'$SELF' __ide '$state' 1" \
         --bind="left:transform:'$SELF' __ide '$state' -1" |

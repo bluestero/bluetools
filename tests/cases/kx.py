@@ -109,6 +109,34 @@ current-context: shop-dev""")
     t.wait_exit()
 
 
+def test_moved_columns_keep_the_box_first_and_the_keys_on_the_right_context(sb):
+    """alt-shift-→ moves CONTEXT off the first column: the [ ] box stays first, and tab,
+    ctrl-x and enter still act on the row's context (not on the namespace now first)."""
+    t = start(sb)
+    t.key("alt-shift-right")
+    t.wait(lambda t: re.search(r"NAMESPACE\s+CONTEXT", t.text()), what="CONTEXT moved right")
+    t.settle()
+    for line in t.text().splitlines():
+        if "shop-dev" in line and "web" in line or "data-prod" in line and "default" in line:
+            assert re.search(r"[▌▶] \[[ ✓]\] (web|default)", line), "the box should stay first:\n" + t.text()
+    hid = re.search(r"shop-dev|data-prod", t.cursor_line()).group(0)   # a move puts the cursor first
+    left = "data-prod" if hid == "shop-dev" else "shop-dev"
+    t.key("tab")
+    t.wait_for("hide 1 ticked")
+    t.key("ctrl-x")
+    t.wait_for("Hid " + hid)
+    assert hid in (sb.read("~/.config/kx/hidden") or ""), sb.read("~/.config/kx/hidden")
+    t.wait_for("hidden 1")
+    t.wait(lambda t: hid not in t.cursor_line(), what="the hidden row gone")
+    t.settle()
+    t.key("enter")                                    # the row left
+    if left == "shop-dev":
+        t.wait_for("Refresh now?")
+        t.key("n")
+    assert t.wait_exit() == 0
+    assert left in (sb.read("~/kx-shell.yaml") or ""), sb.read("~/kx-shell.yaml")
+
+
 # ------------------------------------------------------------- kx sync
 # shop-dev-eks is added already, shop-new-eks is new
 def sync(sb, clusters="shop-dev-eks shop-new-eks"):
@@ -235,10 +263,42 @@ def pods_two_apps(sb):
         web-7d4b9c-abcde  1/1     Running   0          5m
         web-7d4b9c-fghij  1/1     Running   0          5m
         """)
+    sb.write(sb.fix + "/kubectl-pod-owners", """
+        web  api-5f6c7d-xyzwq  ReplicaSet  api-5f6c7d  5f6c7d  <none>
+        web  web-7d4b9c-abcde  ReplicaSet  web-7d4b9c  7d4b9c  <none>
+        web  web-7d4b9c-fghij  ReplicaSet  web-7d4b9c  7d4b9c  <none>
+        """)
     t = Term([KX, "pods", "-n", "web"], sb.env)
     t.wait_for("web-7d4b9c-abcde")
     t.settle()
     return t
+
+
+def test_pods_shift_tab_ticks_from_the_closest_ticked_row(sb):
+    t = pods_two_apps(sb)
+    t.key("tab")                                      # the top row
+    t.wait_for("hide 1 ticked")
+    t.settle()                                        # tab's reload done: no down is lost
+    t.key("down", "down")
+    t.wait(lambda t: "fghij" in (t.cursor_line() or ""), what="the cursor on the bottom row")
+    t.key("shift-tab")                                # the bottom row: all three
+    t.wait_for("hide 3 ticked")
+    t.wait(lambda t: t.text().count("[✓]") == 3, what="3 boxes ticked")
+    t.key("esc")
+    t.wait_exit()
+
+
+def test_pods_moved_columns_keep_the_box_first(sb):
+    """The pods list's boxes are a column with no title: alt-shift-→ on NAME moves NAME past
+    READY, never the boxes (the moves count titled columns only)."""
+    t = pods_two_apps(sb)
+    t.key("alt-shift-right")
+    t.wait(lambda t: re.search(r"READY\s+NAME", t.text()), what="NAME moved right")
+    t.settle()
+    row = t.line_with("api-5f6c7d-xyzwq")
+    assert re.search(r"[▌▶] \[ \]\s+1/1\s+api-5f6c7d-xyzwq", row), "the box should stay first:\n" + t.text()
+    t.key("esc")
+    t.wait_exit()
 
 
 def test_pods_tick_then_ctrl_x_hides_the_app_and_stays_open(sb):

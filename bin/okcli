@@ -278,7 +278,7 @@ pick_profile() {
   local cb k; cb="$(printf %q "$SELF") __gate"
   local -a binds=(--bind "start:unbind(y,n)+transform-header:$cb header")
   for k in enter ctrl-r ctrl-d ctrl-x left right y n esc; do binds+=(--bind "$k:transform:$cb $k {2} {q}"); done
-  binds+=(--bind "tab:transform:$(ui_tick_cmd "$IP") {2}")
+  binds+=(--bind "tab:transform:$(ui_tick_cmd "$IP") {2}" --bind "shift-tab:transform:$(ui_tick_range_cmd "$IP") {2} {*2}")
   ui_fzf 'okcli · aws profiles' --sortable --header-lines=1 --prompt='profile> ' --with-shell='bash -c' \
     --delimiter=$'\t' --with-nth=1 --header="$(pick_keys)" --bind="$(ui_live_onload "${pos:-1}")" \
     --live-rows="$(printf %q "$SELF") __pickrows" --toast "${binds[@]}" <<<"$table" >/dev/null
@@ -292,7 +292,7 @@ pick_keys() {   # [n]: the template with "%n" for some ticked (tab's ui_tick_key
   local n=${1-$(ui_tick_count "${IP:-}/on")} x
   if [[ $(ip_get tab) == hidden ]]; then x="ctrl-x: unhide"; [[ $n != 0 ]] && x="ctrl-x: unhide $n ticked"
   else x="ctrl-x: hide"; [[ $n != 0 ]] && x="ctrl-x: hide $n ticked"; fi
-  printf '%s' "enter: switch · ctrl-r: refresh + switch · ctrl-d: make default · tab: tick · $x · ←→: shown / hidden · alt-s/alt-←→: sort by column · esc: cancel"
+  printf '%s' "enter: switch · ctrl-r: refresh + switch · ctrl-d: make default · tab: tick · shift-tab: tick a range · $x · ←→: shown / hidden · alt-s/alt-←→: sort by column · esc: cancel"
 }
 # The header: the two tabs (the open one lit up), the keys, the column titles under them.
 pick_header() {
@@ -799,12 +799,12 @@ cmd_sync() {
     cut -f1 <<<"$tsv" >"$T/names"; cp "$T/names" "$T/on"
     head -1 <<<"$table" >"$T/title"
     paste "$T/names" <(tail -n +2 <<<"$table") >"$T/rows"
-    local skeys='tab: tick/untick · ctrl-a: all/none · enter: save the ticked ones · esc: cancel'
+    local skeys='tab: tick/untick · shift-tab: tick a range · ctrl-a: all/none · enter: save the ticked ones · esc: cancel'
     echo f2 >"$T/id"; printf '%s' "$skeys" >"$T/keys.none"; printf '%s' "$skeys" >"$T/keys.some"   # tab: ui_tick_key
     if ! sync_rows "$T" | ui_fzf "okcli sync · $(wc -l <<<"$tsv") roles found" --sortable --header-lines=1 \
       --prompt='filter> ' --header="$skeys" \
       --delimiter=$'\t' --with-nth=1 --with-shell='bash -c' --live-rows="$q __syncrows $T" --bind="$(ui_live_onload 1)" \
-      --bind="tab:transform:$(ui_tick_cmd "$T") {2}" --bind="ctrl-a:transform:$q __synctick $T all" >/dev/null; then
+      --bind="tab:transform:$(ui_tick_cmd "$T") {2}" --bind="shift-tab:transform:$(ui_tick_range_cmd "$T") {2} {*2}" --bind="ctrl-a:transform:$q __synctick $T all" >/dev/null; then
       rm -rf "$T"; info "Cancelled; nothing changed."; return 0
     fi
     picked=$(cat "$T/on"); rm -rf "$T"

@@ -94,7 +94,7 @@ list_hints() {
   h+="$header"
   if (( hide_on )); then
     local n; n=$(ui_tick_count "$S/ticked")
-    h+=" · tab: tick · "
+    h+=" · tab: tick · shift-tab: tick a range · "
     if (( changes )); then :
     elif [[ $ptab == hidden ]]; then if (( n )); then h+="ctrl-x: unhide $n ticked · "; else h+="ctrl-x: unhide · "; fi
     elif (( n )); then h+="ctrl-x: hide $n ticked · "; else h+="ctrl-x: hide · "; fi
@@ -335,6 +335,7 @@ list_main() {
     for k in "${keys[@]}"; do
       binds+=(--bind "$k:transform:$cb key $k {1} {2} {q}")
     done
+    (( hide_on )) && binds+=(--bind "shift-tab:transform:$cb range {1} {2} {*1} -- {*2}")
     out=$(ui_fzf "$(list_where)" "${look[@]}" \
         --with-shell='bash -c' --delimiter=$'\t' --with-nth=3 --header-lines=1 \
         --sortable --track --id-nth=1,2 --print-query --query="$query" --prompt="$(list_prompt)" \
@@ -393,9 +394,25 @@ list_cb() {
   case "$ev" in
     rows) list_rows ;;
     key)  list_key "$@" ;;
+    range) list_range "$@" ;;
     full) list_full "$@" ;;
     job)  list_job "$@" ;;
   esac
+}
+
+# shift-tab in the pods list: tick from the closest ticked row to this one, among the rows
+# the filter shows (their namespaces, then --, then their names).
+list_range() {   # ns name ns... -- name...
+  [[ $mode == confirm || $mode == ask ]] && return 0
+  local cur="$1/$2" add i n; shift 2
+  local -a nss=() ids=()
+  while (( $# )) && [[ $1 != -- ]]; do nss+=("$1"); shift; done
+  shift; local -a names=("$@")
+  n=${#nss[@]}; for (( i = 0; i < n; i++ )); do ids+=("${nss[i]}/${names[i]:-}"); done
+  add=$(ui_tick_span "$S/ticked" "$cur" "${ids[@]}")
+  [[ -n $add ]] || return 0
+  printf '%s\n' "$add" >>"$S/ticked"
+  fzj "$(fz change-header "$(list_header)")" "$(list_reload_now)"
 }
 
 # Start a background job; it reports through list_todo.

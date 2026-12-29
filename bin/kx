@@ -186,7 +186,11 @@ session_cell() {
 }
 
 # A picker row's context name: past the tick box and the ● mark.
-row_name() { strip_ansi "$1" | sed -E 's/^\[(✓| )\][[:space:]]*//' | awk '{ print ($1 == "●") ? $2 : $1 }'; }
+# In the picker a row ends with TAB and its context (its columns can move); kx ls's rows don't.
+row_name() {
+  if [[ $1 == *$'\t'* ]]; then printf '%s\n' "${1##*$'\t'}"; return; fi
+  strip_ansi "$1" | sed -E 's/^\[(✓| )\][[:space:]]*//' | awk '{ print ($1 == "●") ? $2 : $1 }'
+}
 
 # In the list's callbacks: the rows it saved when it opened (kubectl takes ~40 ms a time).
 ctx_rows_from_list() {
@@ -204,13 +208,14 @@ tab_names() {
 }
 
 # The context table (header + rows); boxed by `kx ls`, bare inside the picker.
-# context_rows shown|hidden: one tab of the picker, each row after a tick box ($IP/on);
+# context_rows shown|hidden: one tab of the picker, each row after a tick box ($IP/on) and
+# ending with TAB and its context (row_name);
 # while the sign-in is being changed ($IP mode link) that row's cell shows the new one.
 context_rows() {
-  local want=${1:-} cur def rows labels name cluster ns prof eks acct first env auth note lbl box=0 lname="" lval=""
+  local want=${1:-} cur def rows labels name cluster ns prof eks acct first env auth note lbl box=0 lname="" lval="" id=""
   rows=$(ordered_rows)
   [[ -n "$rows" ]] || { warn "No contexts in $BASE. Add EKS clusters with 'kx sync'."; return 1; }
-  [[ -n $want && -n ${IP:-} && -d $IP ]] && box=1
+  [[ -n $want && -n ${IP:-} && -d $IP ]] && { box=1; id=$'\t'; }
   if (( box )) && [[ $(ip_get mode) == link ]]; then lname=$(ip_get cname); lval=$(ip_get link_val); fi
   okcli_load $(cut -d"$S" -f5 <<<"$rows" | sort -u) ${lval:+"$lval"}
   cur=$(current_ctx); def=$(default_ctx); labels=$(account_labels)
@@ -219,7 +224,7 @@ context_rows() {
   while IFS= read -r a; do [[ -n $a ]] && hid[$a]=1; done < <(hidden_ctxs)
   local -A tk=(); (( box )) && [[ -s $IP/on ]] && while IFS= read -r a; do tk[$a]=1; done <"$IP/on"
   h() { printf '%s' "$C_BOLD$1$C_RESET"; }
-  printf '%s\n' "$( (( box )) && printf '    ')  $(h CONTEXT)$S$(h NAMESPACE)$S$(h 'SIGNS IN AS')$S$(h ENV)$S$(h SESSION)"
+  printf '%s\n' "$( (( box )) && printf '    ')  $(h CONTEXT)$S$(h NAMESPACE)$S$(h 'SIGNS IN AS')$S$(h ENV)$S$(h SESSION)$id"
   while IFS=$S read -r name cluster _ ns prof eks _ acct; do
     if [[ $want == shown && -v hid[$name] ]] || [[ $want == hidden && ! -v hid[$name] ]]; then continue; fi
     if [[ "$name" == "$cur" ]]; then first="$(ui_mark_here) ${C_BOLD}$name${C_RESET}"; else first="  $name"; fi
@@ -228,8 +233,8 @@ context_rows() {
     if (( box )); then if [[ -v tk[$name] ]]; then first="$C_GREEN[✓]$C_RESET $first"; else first="[ ] $first"; fi; fi
     if [[ -n $lname && $name == "$lname" ]]; then   # being changed: ←→ go through the profiles
       prof=$lval
-      printf "%s$S%s$S%s$S%s$S%s\n" "$first" "${ns:-${C_DIM}default${C_RESET}}" "${C_YELLOW}${C_BOLD}‹ ${lval:-none, uses AWS_PROFILE} ›${C_RESET}" \
-        "$(env_badge "$name $eks")" "$( [[ -n $lval ]] && profile_status "$lval")"
+      printf "%s$S%s$S%s$S%s$S%s%s\n" "$first" "${ns:-${C_DIM}default${C_RESET}}" "${C_YELLOW}${C_BOLD}‹ ${lval:-none, uses AWS_PROFILE} ›${C_RESET}" \
+        "$(env_badge "$name $eks")" "$( [[ -n $lval ]] && profile_status "$lval")" "${id:+$id$name}"
       continue
     fi
     lbl=""; [[ -n $acct ]] && lbl=${lab[$acct]:-}
@@ -239,7 +244,7 @@ context_rows() {
     elif [[ -n "$prof" ]]; then auth=$(profile_status "$prof"); [[ -n "$auth" ]] || auth="${C_DIM}linked${C_RESET}"
     elif [[ -n "$acct" ]]; then prof="${C_YELLOW}not linked${C_RESET}"; auth=$(ui_hint "kx link $name")
     else auth="${C_DIM}–${C_RESET}"; fi
-    printf "%s$S%s$S%s$S%s$S%s\n" "$first" "${ns:-${C_DIM}default${C_RESET}}" "$prof" "$env" "$auth"
+    printf "%s$S%s$S%s$S%s$S%s%s\n" "$first" "${ns:-${C_DIM}default${C_RESET}}" "$prof" "$env" "$auth" "${id:+$id$name}"
   done <<<"$rows"
 }
 
@@ -286,7 +291,7 @@ pick_ctx() {
   local header="$1" table pos key sel cur
   IP=$(mktemp -d) || return 1; export IP
   ip_set mode list; ip_set hints "$header"; ip_set tab shown; : >"$IP/on"
-  echo w >"$IP/id"; echo "$IP/mode" >"$IP/guard"   # tab: ui_tick_key, not kx
+  echo f2 >"$IP/id"; echo "$IP/mode" >"$IP/guard"   # tab: ui_tick_key, not kx
   table=$(context_rows shown) || { rm -rf "$IP"; return 1; }
   cur=$(current_ctx)
   pos=$(tab_names shown | awk -v c="$cur" '$0 == c { print NR; exit }')
@@ -299,8 +304,8 @@ pick_ctx() {
   local cb k; cb="$(printf %q "$SELF") __gate"
   local -a binds=(--bind "start:unbind(y,n)+transform($cb hdr)")
   for k in enter alt-enter ctrl-x ctrl-d ctrl-l ctrl-a left right y n esc; do binds+=(--bind "$k:transform:$cb $k {n} {} {q}"); done
-  binds+=(--bind "tab:transform:$(ui_tick_cmd "$IP") {}")
-  ui_fzf 'kx · kubernetes' --sortable --header-lines=1 --prompt='context> ' --with-shell='bash -c' \
+  binds+=(--bind "tab:transform:$(ui_tick_cmd "$IP") {2}" --bind "shift-tab:transform:$(ui_tick_range_cmd "$IP") {2} {*2}")
+  ui_fzf 'kx · kubernetes' --sortable --header-lines=1 --prompt='context> ' --with-shell='bash -c' --delimiter=$'\t' --with-nth=1 \
     --header="$header" --bind="$(ui_live_onload "${pos:-1}")" \
     --live-rows="$(printf %q "$SELF") __ctxrows" --toast "${binds[@]}" <<<"$table" >/dev/null
   key=$(ip_get key); sel=$(ip_get sel); answer=$(ip_get answer)
@@ -315,7 +320,7 @@ ctx_header() {
   t=$(ip_get tab)
   if [[ $t == hidden ]]; then x0="ctrl-x: unhide" xs="ctrl-x: unhide %n ticked"
   else x0="ctrl-x: hide" xs="ctrl-x: hide %n ticked"; fi
-  base="enter: switch · alt-enter: switch + namespace · ctrl-d: make default · ctrl-l: change sign-in · tab: tick · %X · ←→: shown / hidden · alt-s/alt-←→: sort by column · esc: cancel"
+  base="enter: switch · alt-enter: switch + namespace · ctrl-d: make default · ctrl-l: change sign-in · tab: tick · shift-tab: tick a range · %X · ←→: shown / hidden · alt-s/alt-←→: sort by column · esc: cancel"
   printf '%s' "${base/\%X/$x0}" >"$IP/keys.none"; printf '%s' "${base/\%X/$xs}" >"$IP/keys.some"
   all=$(ctx_names | grep -c .); nh=$(tab_names hidden | grep -c .)
   ui_tabs "$([[ $t == hidden ]] && echo 1 || echo 0)" "shown $(( all - nh ))" "hidden $nh" >"$IP/above"
@@ -353,8 +358,8 @@ link_statuses() {   # all(0|1)
 link_cell() {   # profile
   local st=""; [[ -n $1 ]] && st=$(awk -F'\t' -v p="$1" '$1 == p { s = $2 } END { print s }' "$IP/st")
   LC_ALL=C awk -F'\037' -v OFS='\037' -v n="$(ip_get cname)" -v c="${C_YELLOW}${C_BOLD}‹ ${1:-none, uses AWS_PROFILE} ›${C_RESET}" -v st="$st" '
-    NR > 1 { k = $1; gsub(/\033\[[0-9;]*m/, "", k); sub(/^\[.\][ ]*/, "", k); sub(/^\[✓\][ ]*/, "", k); sub(/^● */, "", k); sub(/ .*/, "", k)
-             if (k == n) { $3 = c; $5 = st } }
+    NR > 1 { k = $NF; sub(/^[^\t]*\t/, "", k)   # the row ends with TAB and its context
+             if (k == n) { $3 = c; $5 = st "\t" k } }
     { print }' "$UI_SORT_DIR/cells" | ui_live_feed
 }
 # Each profile's table laid out ahead, in the background on a copy of the list's state, so the
@@ -470,7 +475,7 @@ cmd_gate() {   # key position row query
   fi
   if [[ $k == ctrl-a ]]; then   # tick every row of this tab, or none
     tab_names "$(ip_get tab)" >"$IP/names"; ui_tick_all "$IP/on" "$IP/names"
-    ip_join "$(ui_tick_redraw "$IP/on" w)" "$(ip_fz change-header "$(ctx_header)")"; return
+    ip_join "$(ui_tick_redraw "$IP/on" f2)" "$(ip_fz change-header "$(ctx_header)")"; return
   fi
   name=$(row_name "$3")
   [[ -n "$name" ]] || return 0
@@ -478,7 +483,7 @@ cmd_gate() {   # key position row query
   case $k in
     tab)
       ui_tick_flip "$IP/on" "$name"
-      ip_join "$(ui_tick_redraw "$IP/on" w)" "$(ip_fz change-header "$(ctx_header)")"
+      ip_join "$(ui_tick_redraw "$IP/on" f2)" "$(ip_fz change-header "$(ctx_header)")"
       return ;;
     ctrl-x)   # hide the ticked (else this row), or show them again on the hidden tab
       local -a ids; local msg
@@ -628,7 +633,7 @@ cmd_pick() {
   local picked key name cur0 ns0 def0 rc=0
   ctx_rows_keep
   cur0=$(current_ctx); ns0=$(ctx_row "$cur0" 2>/dev/null | cut -d"$S" -f4); def0=$(default_ctx)
-  picked=$(pick_ctx "enter: switch · alt-enter: switch + namespace · ctrl-d: make default · ctrl-l: change sign-in · tab: tick · ctrl-x: hide · ←→: shown / hidden · esc: cancel") || rc=$?
+  picked=$(pick_ctx "enter: switch · alt-enter: switch + namespace · ctrl-d: make default · ctrl-l: change sign-in · tab: tick · shift-tab: tick a range · ctrl-x: hide · ←→: shown / hidden · esc: cancel") || rc=$?
   _CTX_ROWS=""
   [[ "$(default_ctx)" == "$def0" ]] || keep_here "$cur0" "$ns0"
   (( rc )) && return 0
@@ -662,7 +667,7 @@ ns_header() {
   t=$(ip_get tab); n=$(ui_tick_count "$IP/on"); nh=$(awk 'NR == FNR { h[$0] = 1; next } $0 in h { n++ } END { print n + 0 }' <(hidden_ns "$KX_NS_CTX") "$KX_NS_LIST")
   if [[ $t == hidden ]]; then x="ctrl-x: unhide" xs="ctrl-x: unhide %n ticked"
   else x="ctrl-x: hide" xs="ctrl-x: hide %n ticked"; fi
-  local base="enter: use · ctrl-d: make default · tab: tick · %X · ←→: shown / hidden · esc: cancel" above
+  local base="enter: use · ctrl-d: make default · tab: tick · shift-tab: tick a range · %X · ←→: shown / hidden · esc: cancel" above
   above=$(ui_tabs "$([[ $t == hidden ]] && echo 1 || echo 0)" "shown $(( $(grep -c . "$KX_NS_LIST") - nh ))" "hidden $nh")
   ui_put "$IP/keys.none" "${base/\%X/$x}"; ui_put "$IP/keys.some" "${base/\%X/$xs}"; ui_put "$IP/above" "$above"   # for tab (ui_tick_key)
   (( n )) && { x=${xs//%n/$n}; }
@@ -713,7 +718,7 @@ cmd_ns() {
       ip_set tab shown; : >"$IP/on"
       local -a nb=(--bind "start:transform($q __nskey hdr)")
       for k in left right ctrl-x; do nb+=(--bind "$k:transform:$q __nskey $k {1} {q}"); done
-      nb+=(--bind "tab:transform:$(ui_tick_cmd "$IP") {1}"); echo f1 >"$IP/id"   # tab: ui_tick_key, on $IP/rows
+      nb+=(--bind "tab:transform:$(ui_tick_cmd "$IP") {1}" --bind "shift-tab:transform:$(ui_tick_range_cmd "$IP") {1} {*1}"); echo f1 >"$IP/id"   # tab: ui_tick_key, on $IP/rows
       export KX_NS_CTX="$cur" KX_NS_THIS="${ns:-default}" KX_NS_LIST="$nsl"
       out=$(ns_rows | tee "$IP/rows" | ui_fzf "kx · $cur" --prompt='namespace> ' --with-shell='bash -c' \
           --header='enter: use · ctrl-d: make default · tab: tick · ctrl-x: hide · ←→: shown / hidden · esc: cancel' \
@@ -1088,12 +1093,12 @@ cmd_sync() {
             "$(_ign "$a" && printf '%s' "${C_DIM}ignored${C_RESET}")"
           printf '%s\n' "$a" >>"$sd/ids"; _ign "$a" || printf '%s\n' "$a" >>"$sd/on"
         done <<<"$accts"; } >"$sd/cells"
-      touch "$sd/on"; local akeys='tab: tick/untick · ctrl-a: all/none · enter: search the ticked · unticked ones are skipped from now on'
+      touch "$sd/on"; local akeys='tab: tick/untick · shift-tab: tick a range · ctrl-a: all/none · enter: search the ticked · unticked ones are skipped from now on'
       sync_tick_setup "$sd" "$akeys"
       sync_rows "$sd" | ui_fzf 'kx sync · which AWS accounts?' --sortable --header-lines=1 --prompt='filter> ' --with-shell='bash -c' \
           --delimiter=$'\t' --with-nth=1 --header="$akeys" \
           --live-rows="$(printf %q "$SELF") __syncrows $sd" --bind="$(ui_live_onload 1)" \
-          --bind="tab:transform:$(ui_tick_cmd "$sd") {2}" --bind="ctrl-a:transform:$(printf %q "$SELF") __synctick $sd all" \
+          --bind="tab:transform:$(ui_tick_cmd "$sd") {2}" --bind="shift-tab:transform:$(ui_tick_range_cmd "$sd") {2} {*2}" --bind="ctrl-a:transform:$(printf %q "$SELF") __synctick $sd all" \
           >/dev/null || { rm -rf "$sd"; info "Cancelled."; return 0; }
       picked=$(<"$sd/on"); rm -rf "$sd"
       # Remember the choice: unticked → ignore list, ticked → off it.
@@ -1167,12 +1172,12 @@ cmd_sync() {
     local cb k q; cb="$(printf %q "$SELF") __syncgate"; q=$(printf %q "$SELF")
     local -a gbinds=(--bind "start:unbind(y,n)")
     for k in enter y n esc; do gbinds+=(--bind "$k:transform:$cb $k"); done
-    local ckeys='tab: tick/untick · ctrl-a: all/none · enter: apply · unticked: removed and skipped from now on'
+    local ckeys='tab: tick/untick · shift-tab: tick a range · ctrl-a: all/none · enter: apply · unticked: removed and skipped from now on'
     sync_tick_setup "$IP" "$ckeys" "$IP/mode"
     sync_rows "$IP" | ui_fzf 'kx sync · which clusters?' --sortable --header-lines=1 --with-shell='bash -c' \
       --delimiter=$'\t' --with-nth=1 --prompt='filter> ' --header="$ckeys" \
       --live-rows="$q __syncrows $IP" --bind="$(ui_live_onload 1)" \
-      --bind="tab:transform:$(ui_tick_cmd "$IP") {2}" --bind="ctrl-a:transform:$q __synctick $IP all" "${gbinds[@]}" >/dev/null
+      --bind="tab:transform:$(ui_tick_cmd "$IP") {2}" --bind="shift-tab:transform:$(ui_tick_range_cmd "$IP") {2} {*2}" --bind="ctrl-a:transform:$q __synctick $IP all" "${gbinds[@]}" >/dev/null
     if [[ -e "$IP/chosen" ]]; then chosen=$(<"$IP/chosen"); asked=$(ip_get answer); rm -rf "$IP"
     else rm -rf "$IP"; info "Cancelled."; return 0; fi
   else
@@ -1266,7 +1271,7 @@ cmd_help() {
   ui_help kx "Kubernetes contexts, per terminal · v$KX_VERSION" <<EOF
 ## Everyday
 kx	picker	enter: switch · alt-enter: + namespace · ctrl-d: make default · ctrl-l: change sign-in (←→)
-kx	(the list)	tab: tick · ctrl-x: hide the ticked (or this one) · ←→: shown / hidden tabs
+kx	(the list)	tab: tick · shift-tab: tick from the closest ticked row · ctrl-x: hide the ticked (or this one) · ←→: shown / hidden tabs
 kx <context>	switch this terminal
 kx -	back to the previous context
 kx ls	every context: namespace, who it signs in as, session

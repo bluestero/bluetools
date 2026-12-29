@@ -178,3 +178,51 @@ def test_down_right_after_tab_is_kept(sb):
     assert t.cursor_line() != first, t.text()
     t.key("esc")
     t.wait_exit()
+
+
+# ------------------------------------------------------------- shift-tab
+def four(sb):
+    """data-prod, shop-dev (current), shop-qa, shop-stage."""
+    kube(sb)
+    cfg = sb.read("~/.kube/config").replace("current-context: shop-dev", """- context: {cluster: c1, user: u2}
+  name: shop-qa
+- context: {cluster: c1, user: u2}
+  name: shop-stage
+current-context: shop-dev""")
+    sb.write("~/.kube/config", cfg)
+    t = Term([KX], sb.env)
+    t.wait_for("shop-stage")
+    t.settle()
+    return t
+
+
+def test_shift_tab_ticks_from_the_closest_ticked_row(sb):
+    t = four(sb)
+    t.key("up", "tab")                           # the top row
+    t.wait_for("hide 1 ticked")
+    t.settle()                                   # tab's redraw done: no down is lost
+    t.key("down", "down", "down")
+    t.wait(lambda t: "shop-stage" in (t.cursor_line() or ""), what="the cursor on the bottom row")
+    t.key("shift-tab")                           # the bottom row: every row from the tick down
+    t.wait_for("hide 4 ticked")
+    t.wait(lambda t: t.text().count("[✓]") == 4, what="4 boxes ticked")
+    t.key("esc")
+    t.wait_exit()
+
+
+def test_shift_tab_ticks_only_rows_the_filter_shows(sb):
+    t = four(sb)
+    t.key(*"shop-dev | shop-stage")              # those two (ui_fzf matches exactly), not shop-qa between
+    t.wait(lambda t: "shop-qa" not in t.text() and "data-prod" not in t.text(), what="the filter")
+    t.settle()
+    t.key("tab")
+    t.wait_for("hide 1 ticked")
+    t.key("down")
+    t.settle()
+    t.key("shift-tab")
+    t.wait_for("hide 2 ticked")
+    t.key("ctrl-x")
+    t.wait_for("Hid 2 contexts")
+    assert sorted(hidden(sb)) == ["shop-dev", "shop-stage"], hidden(sb)
+    t.key("esc")
+    t.wait_exit()
