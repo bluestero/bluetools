@@ -525,7 +525,6 @@ p_verify() {
 # ---- gh sign-in from the accounts list: gh's browser flow runs in the background
 # (it prints a code, then waits for the browser); its code and result come to the
 # footer through ui_fzf's toast folder, so the list stays open throughout.
-p_todo() { printf '%s' "$1" >"$UI_TOAST_DIR/todo.$(date +%s%N)" 2>/dev/null; }
 p_gh_login() {   # account -> fzf actions
   local a=$1
   [[ -n $a ]] || return 0
@@ -534,23 +533,23 @@ p_gh_login() {   # account -> fzf actions
   hat_gh_signed_in "$a" && { ui_toast "✓ gh is already signed in as $a"; return; }
   [[ -s $IP/gh-login.pid ]] && kill -0 "$(<"$IP/gh-login.pid")" 2>/dev/null &&
     { ui_toast "A gh sign-in is already waiting for the browser"; return; }
-  ( "$SELF" __ghlogin "$a" </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+  ui_bg "$SELF" __ghlogin "$a"
   printf 'progress' >"$UI_TOAST_DIR/id" 2>/dev/null   # holds the footer until the result
   ip_fz change-footer "gh sign-in as $a: asking GitHub for a code…"
 }
 # gh installed from the list: the installer runs in the background (no questions: the
 # yes was given in the header), then the sign-in carries on
 p_gh_install() {   # account -> fzf actions
-  ( "$SELF" __ghinstall "$1" </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+  ui_bg "$SELF" __ghinstall "$1"
   printf 'progress' >"$UI_TOAST_DIR/id" 2>/dev/null
   ip_fz change-footer "Installing gh from GitHub…"
 }
 p_gh_install_job() {   # account (background)
   "$ROOT/install.sh" --yes gh </dev/null >/dev/null 2>&1; hash -r
   if command -v gh >/dev/null; then
-    p_todo "$(ip_fz change-footer "✓ gh installed · gh sign-in as $1: asking GitHub for a code…")"
+    ui_todo "$(ip_fz change-footer "✓ gh installed · gh sign-in as $1: asking GitHub for a code…")"
     p_gh_job "$1"
-  else rm -f "$UI_TOAST_DIR/id"; p_todo "$(ui_toast "✗ gh didn't install: see ~/.local/state/unikit/setup.log")"; fi
+  else rm -f "$UI_TOAST_DIR/id"; ui_todo "$(ui_toast "✗ gh didn't install: see ~/.local/state/unikit/setup.log")"; fi
 }
 p_gh_job() {   # account (background)
   local a=$1 prev users log=$IP/gh-login.log code pid i r copied=""
@@ -565,16 +564,16 @@ p_gh_job() {   # account (background)
   done
   if [[ -z $code ]]; then
     kill "$pid" 2>/dev/null; rm -f "$IP/gh-login.pid"
-    p_todo "$(ui_toast "✗ gh sign-in didn't start: $(tail -n1 "$log")")"; return
+    ui_todo "$(ui_toast "✗ gh sign-in didn't start: $(tail -n1 "$log")")"; return
   fi
   p_copy "$code" && copied=" (copied)"
   "${SELF%/*}/../lib/open-tab.py" https://github.com/login/device >/dev/null 2>&1 &
-  p_todo "$(ip_fz change-footer "gh sign-in as $a: type $code$copied at github.com/login/device, with the browser signed in as $a")"
+  ui_todo "$(ip_fz change-footer "gh sign-in as $a: type $code$copied at github.com/login/device, with the browser signed in as $a")"
   wait "$pid"; rm -f "$IP/gh-login.pid"
   if r=$(gh_login_finish "$a" "$prev" "$users"); then r="✓ $r"; else r="✗ ${r^}"; fi
   if [[ $(ip_get mode) == acct-github ]]; then
-    p_todo "$(ip_join "$(ip_fz reload-sync "$(p_cmd __acctrows github)")" "$(ui_toast "$r")")"
-  else p_todo "$(ui_toast "$r")"; fi
+    ui_todo "$(ip_join "$(ip_fz reload-sync "$(p_cmd __acctrows github)")" "$(ui_toast "$r")")"
+  else ui_todo "$(ui_toast "$r")"; fi
 }
 
 p_copy() {   # text → clipboard
@@ -789,7 +788,7 @@ p_cancel() {   # esc on a typed question: back to where it was asked
 }
 
 panel() {   # [folders|claude|github] [folder to add]
-  if [[ ! -t 0 || ! -t 1 ]] || ! command -v fzf >/dev/null || ! ui_fzf_at_least 0.63; then
+  if ! ui_list_ok; then
     cmd_ls
     [[ -t 1 ]] && ! ui_fzf_at_least 0.63 && info "${C_DIM}The panel needs fzf 0.63 or newer: tk install fzf${C_RESET}"
     return 0

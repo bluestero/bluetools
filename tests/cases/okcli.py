@@ -86,18 +86,18 @@ def test_ctrl_d_on_nonprod_sets_it_without_asking(sb):
 def test_ctrl_x_hides_and_the_hidden_tab_shows_it_again(sb):
     t = start(sb)
     t.key("ctrl-x")
-    t.wait_for("hid shop-dev")
+    t.wait_for("Hid shop-dev")
     t.wait(lambda t: t.line_with("111111111111") is None, what="shop-dev to leave the shown tab")
-    assert "hidden (1)" in t.text()
+    assert "hidden 1" in t.text()
     assert (sb.read("~/.config/okcli/hidden") or "").split() == ["shop-dev"]
     t.key("right")
     t.wait_for("ctrl-x unhide")
     t.wait(lambda t: t.line_with("111111111111") and not t.line_with("222222222222"), what="the hidden tab's rows")
     t.key("ctrl-x")
-    t.wait_for("showing shop-dev again")
+    t.wait_for("shop-dev shows again")
     assert (sb.read("~/.config/okcli/hidden") or "").split() == []
     t.wait(lambda t: t.line_with("111111111111") is None, what="shop-dev to leave the hidden tab")
-    assert "shown (2)" in t.text()
+    assert "shown 2" in t.text()
 
 
 def test_tab_ticks_and_ctrl_x_hides_the_ticked(sb):
@@ -110,9 +110,9 @@ def test_tab_ticks_and_ctrl_x_hides_the_ticked(sb):
     t.wait_for("ctrl-x hide 2 ticked")
     t.settle()
     t.key("ctrl-x")
-    t.wait_for("hid 2 profiles")
+    t.wait_for("Hid 2 profiles")
     assert sorted((sb.read("~/.config/okcli/hidden") or "").split()) == ["shop-dev", "shop-prod"]
-    t.wait_for("shown (0)")
+    t.wait_for("shown 0")
 
 
 def test_hidden_profiles_still_switch_and_list(sb):

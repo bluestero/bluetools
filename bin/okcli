@@ -178,8 +178,6 @@ S=$'\x1f'
 HIDDEN_FILE="$STATE_DIR/hidden"
 hidden_names() { [[ -r "$HIDDEN_FILE" ]] && grep . "$HIDDEN_FILE"; return 0; }
 is_hidden() { [[ -r "$HIDDEN_FILE" ]] && grep -qxF -- "$1" "$HIDDEN_FILE"; }
-hide_add() { is_hidden "$1" || { mkdir -p "$STATE_DIR" && printf '%s\n' "$1" >>"$HIDDEN_FILE"; }; }
-hide_del() { is_hidden "$1" || return 0; grep -vxF -- "$1" "$HIDDEN_FILE" >"$HIDDEN_FILE.x"; mv -f "$HIDDEN_FILE.x" "$HIDDEN_FILE"; }
 
 # The profile table (header + rows); boxed by `okcli ls`, bare inside the picker.
 # profile_rows pick <shown|hidden> <ticks file>: the picker's rows for that tab, a [ ] / [✓]
@@ -290,8 +288,7 @@ pick_profile() {
 # The picker's key hints: ctrl-x says what it does to the ticked rows.
 pick_keys() {   # [n]: the template with "%n" for some ticked (tab's ui_tick_key fills it in)
   local n=${1-$(ui_tick_count "${IP:-}/on")} x
-  if [[ $(ip_get tab) == hidden ]]; then x="ctrl-x: unhide"; [[ $n != 0 ]] && x="ctrl-x: unhide $n ticked"
-  else x="ctrl-x: hide"; [[ $n != 0 ]] && x="ctrl-x: hide $n ticked"; fi
+  x=$(ui_hidden_key "$(ip_get tab)" "$n")
   printf '%s' "enter: switch · ctrl-r: refresh + switch · ctrl-d: make default · tab: tick · shift-tab: tick a range · $x · ←→: shown / hidden · alt-s/alt-←→: sort by column · esc: cancel"
 }
 # The header: the two tabs (the open one lit up), the keys, the column titles under them.
@@ -299,7 +296,7 @@ pick_header() {
   local all hid_n=0 n
   all=$(profile_names); n=$(grep -c . <<<"$all")
   [[ -s "$HIDDEN_FILE" ]] && hid_n=$(grep -cxFf "$HIDDEN_FILE" <<<"$all")
-  local above; above=$(ui_tabs "$([[ $(ip_get tab) == hidden ]] && echo 1 || echo 0)" "shown ($(( n - hid_n )))" "hidden ($hid_n)")
+  local above; above=$(ui_hidden_tabs "$(ip_get tab)" $(( n - hid_n )) "$hid_n")
   ui_put "$IP/keys.none" "$(pick_keys 0)"; ui_put "$IP/keys.some" "$(pick_keys %n)"; ui_put "$IP/above" "$above"
   ui_sort_keys "$(pick_keys)" "$above"
 }
@@ -341,17 +338,13 @@ cmd_gate() {   # key name query
   [[ -n $name ]] || return 0
   case $k in
     ctrl-x)
-      local -a names=(); local n what
+      local -a names=(); local msg
       if [[ -s $IP/on ]]; then mapfile -t names <"$IP/on"; else names=("$name"); fi
-      if [[ $(ip_get tab) == hidden ]]; then
-        for n in "${names[@]}"; do hide_del "$n"; done; what="showing"
-      else
-        for n in "${names[@]}"; do hide_add "$n"; done; what="hid"
-      fi
+      msg=$(ui_hidden_done "$(ip_get tab)" profiles "${names[@]}")
+      if [[ $(ip_get tab) == hidden ]]; then ui_lines del "$HIDDEN_FILE" "${names[@]}"
+      else ui_lines add "$HIDDEN_FILE" "${names[@]}"; fi
       : >"$IP/on"
-      if (( ${#names[@]} == 1 )); then n=${names[0]}; else n="${#names[@]} profiles"; fi
-      if [[ $what == hid ]]; then pick_redraw "" "${C_GREEN}✓${C_RESET} hid $n · →: the hidden tab"
-      else pick_redraw "" "${C_GREEN}✓${C_RESET} showing $n again · ←: the shown tab"; fi
+      pick_redraw "" "$msg"
       return ;;
     ctrl-d)
       local row label; row=$(profile_row "$name") && IFS=$'\t' read -r _ _ label _ _ _ <<<"$row"
@@ -457,7 +450,7 @@ cmd_hide() {
   for p in "$@"; do
     require_profile "$p"
     if is_hidden "$p"; then info "$p is hidden already."; continue; fi
-    hide_add "$p" && ok "Hid ${C_BOLD}$p${C_RESET} from the picker ${C_DIM}(it's on its hidden tab: →)${C_RESET}"
+    ui_lines add "$HIDDEN_FILE" "$p" && ok "Hid ${C_BOLD}$p${C_RESET} from the picker ${C_DIM}(it's on its hidden tab: →)${C_RESET}"
   done
   info "${C_DIM}Undo: okcli unhide <profile> · list: okcli hidden${C_RESET}"
 }
@@ -465,7 +458,7 @@ cmd_unhide() {
   [[ $# -ge 1 ]] || die "Usage: okcli unhide <profile>...  (okcli hidden lists them)"
   local p
   for p in "$@"; do
-    if is_hidden "$p"; then hide_del "$p"; ok "${C_BOLD}$p${C_RESET} shows in the picker again"
+    if is_hidden "$p"; then ui_lines del "$HIDDEN_FILE" "$p"; ok "${C_BOLD}$p${C_RESET} shows in the picker again"
     else warn "$p isn't hidden (okcli hidden lists them)"; fi
   done
 }

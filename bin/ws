@@ -47,7 +47,6 @@ default_ide() {
 
 # ----------------------------------------------------------- workspaces ---
 expand() { local p="$1"; [[ $p == "~"* ]] && p="$HOME${p:1}"; printf '%s' "${p%/}"; }
-tilde() { printf '%s' "${1/#$HOME/\~}"; }
 
 # name<TAB>path for each listed folder that exists.
 entries() {
@@ -143,7 +142,7 @@ is_open() { [[ $'\n'$OPEN$'\n' == *$'\n'"$1"$'\n'* ]]; }
 
 # ----------------------------------------------------------------- rows ---
 # full path
-ws_info() { printf '%s' "${C_DIM}$(tilde "$1")${C_RESET}"; }
+ws_info() { printf '%s' "${C_DIM}${1/#$HOME/\~}${C_RESET}"; }
 
 # name<S>shown name (● when open)<S>info<S>its hat: Claude<S>GitHub<S>AWS (lib/hat.sh)
 # Each workspace: name TAB its folder and hat cells.

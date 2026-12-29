@@ -15,13 +15,6 @@
 #   - ctrl-e (change mode) reopens the list in amber from the rows it has, so
 #     that's instant too.
 
-LIST_FZF_MIN=0.63
-
-list_fzf_ok() {
-  local v; v=$(fzf --version 2>/dev/null | awk '{print $1}')
-  [[ -n "$v" && "$(printf '%s\n%s\n' "$LIST_FZF_MIN" "$v" | sort -V | head -1)" == "$LIST_FZF_MIN" ]]
-}
-
 # ------------------------------------------------------------------ state ---
 # conf: fixed for the list (kind, namespace...). vars: what changes as you go.
 
@@ -39,11 +32,11 @@ list_load() { . "$S/conf"; . "$S/vars"; }
 
 # Queue fzf actions for the list (from a background job).
 list_todo() {   # actions
-  local f="$S/todo.$(date +%s%N)" a="$1"
+  local a="$1"
   if [[ -e "$S/vars.after" ]]; then
     a="$(fz execute-silent "mv -f $(printf %q "$S/vars.after") $(printf %q "$S/vars")")${a:++$a}"
   fi
-  printf '%s' "$a" >"$f.tmp" 2>/dev/null && mv "$f.tmp" "$f" 2>/dev/null
+  ui_todo "$a" "$S"
 }
 
 # The status line. Progress stays put; a result (toast) clears itself after
@@ -96,8 +89,7 @@ list_hints() {
     local n; n=$(ui_tick_count "$S/ticked")
     h+=" · tab: tick · shift-tab: tick a range · "
     if (( changes )); then :
-    elif [[ $ptab == hidden ]]; then if (( n )); then h+="ctrl-x: unhide $n ticked · "; else h+="ctrl-x: unhide · "; fi
-    elif (( n )); then h+="ctrl-x: hide $n ticked · "; else h+="ctrl-x: hide · "; fi
+    else h+="$(ui_hidden_key "$ptab" "$n") · "; fi
     h+="←→: shown / hidden"
   fi
   h+=$'\n'
@@ -115,7 +107,7 @@ list_header() { ui_sort_keys "$(list_hints)" "$(list_tabs)" "$(list_max)"; }   #
 list_tabs() {
   (( hide_on )) || return 0
   local n m; read -r n m <"$S/counts" 2>/dev/null
-  ui_tabs "$([[ $ptab == hidden ]] && echo 1 || echo 0)" "shown ${n:-0}" "hidden ${m:-0}"
+  ui_hidden_tabs "$ptab" "${n:-0}" "${m:-0}"
 }
 
 # Questions are lib/inplace.sh's (ip_confirm / ip_ask / ip_reask); the list gives them
@@ -211,14 +203,6 @@ apps_check() {   # after $S/raw is written
 hidden_apps() {   # context -> "namespace app" lines
   [[ -r $KX_HIDDEN_PODS ]] && awk -v c="$1" '$1 == c && NF >= 3 { print $2, $3 }' "$KX_HIDDEN_PODS"; return 0
 }
-hidden_apps_set() {   # hide|show context then "namespace app" lines on stdin
-  local f=$KX_HIDDEN_PODS; mkdir -p "${f%/*}"; touch "$f"
-  local these; these=$(awk -v c="$2" 'NF == 2 { print c, $1, $2 }')
-  if [[ $1 == hide ]]; then { cat "$f"; printf '%s\n' "$these"; } | awk 'NF && !seen[$0]++' >"$f.new"
-  else grep -vxF -- "$these" "$f" >"$f.new"; fi
-  mv -f "$f.new" "$f"
-}
-
 # Rows in (ns TAB name TAB cells) -> the rows this list shows. The pods list also gets
 # its [ ] / [✓] cell, the open tab's rows only, and the tab counts in $S/counts.
 list_filter() {
@@ -323,7 +307,7 @@ list_main() {
     fi
     cut -f3- <<<"$rows" | print_table 3 | sed 's/\x1b\[[0-9;]*m//g'; return 0
   fi
-  list_fzf_ok || die "kx lists need fzf $LIST_FZF_MIN or newer (you have $(fzf --version | awk '{print $1}')). Install it with: tk install fzf"
+  ui_fzf_at_least 0.63 || die "kx lists need fzf 0.63 or newer (you have $(fzf --version | awk '{print $1}')). Install it with: tk install fzf"
 
   list_dump kind ns selector of header pane act scale wkind pane_word hide_on >"$S/conf"
   list_save
@@ -449,7 +433,7 @@ list_range() {   # ns name ns... -- name...
 
 # Start a background job; it reports through list_todo.
 list_spawn() {   # job args...
-  ( "$SELF" __list "$S" job "$@" </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+  ui_bg "$SELF" __list "$S" job "$@"
 }
 # Hand the terminal to a full-screen command, then come back.
 list_exec() {   # what args... -> an execute(...) action
@@ -563,14 +547,10 @@ list_hide() {   # ns name (the cursor row)
   apps=$(if [[ -s $S/ticked ]]; then cat "$S/ticked"; else echo "$1/$2"; fi |
     awk 'NR == FNR { A[$1 "/" $2] = $1 " " $3; next } $0 in A { print A[$0] }' "$(apps_file)" - 2>/dev/null | sort -u)
   [[ -n $apps ]] || { list_footer "${C_YELLOW}Still finding out which app $2 belongs to · try again in a moment${C_RESET}" toast; return; }
-  what=$(cut -d' ' -f2 <<<"$apps" | sort -u | paste -sd, - | sed 's/,/, /g')
-  if [[ $ptab == hidden ]]; then
-    hidden_apps_set show "$ctx" <<<"$apps"
-    what="${C_GREEN}✓${C_RESET} Showing $what again"
-  else
-    hidden_apps_set hide "$ctx" <<<"$apps"
-    what="${C_GREEN}✓${C_RESET} Hid $what · its pods are on the hidden tab (→)"
-  fi
+  local -a names lines
+  mapfile -t names < <(cut -d' ' -f2 <<<"$apps" | sort -u); mapfile -t lines <<<"$apps"
+  what=$(ui_hidden_done "$ptab" apps "${names[@]}")
+  ui_lines "$([[ $ptab == hidden ]] && echo del || echo add)" "$KX_HIDDEN_PODS" "${lines[@]/#/$ctx }"
   : >"$S/ticked"
   local r; r=$(list_reload_now)
   fzj "$(fz change-header "$(list_header)")" "$(list_footer "$what" toast)" "$r"

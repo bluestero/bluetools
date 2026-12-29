@@ -330,7 +330,7 @@ def test_pods_tick_then_ctrl_x_hides_the_app_and_stays_open(sb):
     t.settle()
     assert "api-5f6c7d-xyzwq" not in t.text(), "the hidden tab shows only hidden pods"
     t.key("ctrl-x")
-    t.wait_for("Showing web again")
+    t.wait_for("web shows again")
     t.wait_for("nothing hidden here")
     t.settle()
     title = t.line_with("READY")

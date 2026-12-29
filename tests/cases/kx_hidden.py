@@ -226,3 +226,16 @@ def test_shift_tab_ticks_only_rows_the_filter_shows(sb):
     assert sorted(hidden(sb)) == ["shop-dev", "shop-stage"], hidden(sb)
     t.key("esc")
     t.wait_exit()
+
+
+def test_ctrl_a_ticks_every_row_then_none_and_the_rows_stay(sb):
+    t = start(sb)
+    t.key("ctrl-a")
+    t.wait_for("hide 2 ticked")
+    t.settle()
+    t.key("ctrl-a")
+    t.wait_gone("[✓]")
+    t.settle()
+    assert "shop-dev" in t.text() and "data-prod" in t.text(), t.text()
+    t.key("esc")
+    t.wait_exit()

@@ -318,12 +318,11 @@ pick_ctx() {
 ctx_header() {
   local t nh all base x0 xs n
   t=$(ip_get tab)
-  if [[ $t == hidden ]]; then x0="ctrl-x: unhide" xs="ctrl-x: unhide %n ticked"
-  else x0="ctrl-x: hide" xs="ctrl-x: hide %n ticked"; fi
+  x0=$(ui_hidden_key "$t") xs=$(ui_hidden_key "$t" %n)
   base="enter: switch · alt-enter: switch + namespace · ctrl-d: make default · ctrl-l: change sign-in · tab: tick · shift-tab: tick a range · %X · ←→: shown / hidden · alt-s/alt-←→: sort by column · esc: cancel"
   printf '%s' "${base/\%X/$x0}" >"$IP/keys.none"; printf '%s' "${base/\%X/$xs}" >"$IP/keys.some"
   all=$(ctx_names | grep -c .); nh=$(tab_names hidden | grep -c .)
-  ui_tabs "$([[ $t == hidden ]] && echo 1 || echo 0)" "shown $(( all - nh ))" "hidden $nh" >"$IP/above"
+  ui_hidden_tabs "$t" $(( all - nh )) "$nh" >"$IP/above"
   n=$(ui_tick_count "$IP/on")
   if (( n )); then base=$(<"$IP/keys.some"); base=${base//%n/$n}; else base=$(<"$IP/keys.none"); fi
   ui_sort_keys "$base" "$(<"$IP/above")"
@@ -488,13 +487,9 @@ cmd_gate() {   # key position row query
     ctrl-x)   # hide the ticked (else this row), or show them again on the hidden tab
       local -a ids; local msg
       if [[ -s $IP/on ]]; then mapfile -t ids <"$IP/on"; else ids=("$name"); fi
-      if [[ $(ip_get tab) == shown ]]; then
-        hide_lines "$HIDDEN_FILE" add "${ids[@]}"
-        msg="${C_GREEN}✓${C_RESET} Hid $( (( ${#ids[@]} == 1 )) && echo "${ids[0]}" || echo "${#ids[@]} contexts") · →: the hidden tab"
-      else
-        hide_lines "$HIDDEN_FILE" del "${ids[@]}"
-        msg="${C_GREEN}✓${C_RESET} $( (( ${#ids[@]} == 1 )) && echo "${ids[0]} shows" || echo "${#ids[@]} contexts show") again · ←: the shown tab"
-      fi
+      msg=$(ui_hidden_done "$(ip_get tab)" contexts "${ids[@]}")
+      if [[ $(ip_get tab) == shown ]]; then ui_lines add "$HIDDEN_FILE" "${ids[@]}"
+      else ui_lines del "$HIDDEN_FILE" "${ids[@]}"; fi
       : >"$IP/on"
       ip_join "$(context_rows "$(ip_get tab)" | ui_live_feed)" "$(ip_fz change-header "$(ctx_header)")" "$(ui_toast "$msg")"
       return ;;
@@ -665,10 +660,9 @@ ns_rows() {
 ns_header() {
   local t n x xs nh
   t=$(ip_get tab); n=$(ui_tick_count "$IP/on"); nh=$(awk 'NR == FNR { h[$0] = 1; next } $0 in h { n++ } END { print n + 0 }' <(hidden_ns "$KX_NS_CTX") "$KX_NS_LIST")
-  if [[ $t == hidden ]]; then x="ctrl-x: unhide" xs="ctrl-x: unhide %n ticked"
-  else x="ctrl-x: hide" xs="ctrl-x: hide %n ticked"; fi
+  x=$(ui_hidden_key "$t") xs=$(ui_hidden_key "$t" %n)
   local base="enter: use · ctrl-d: make default · tab: tick · shift-tab: tick a range · %X · ←→: shown / hidden · esc: cancel" above
-  above=$(ui_tabs "$([[ $t == hidden ]] && echo 1 || echo 0)" "shown $(( $(grep -c . "$KX_NS_LIST") - nh ))" "hidden $nh")
+  above=$(ui_hidden_tabs "$t" $(( $(grep -c . "$KX_NS_LIST") - nh )) "$nh")
   ui_put "$IP/keys.none" "${base/\%X/$x}"; ui_put "$IP/keys.some" "${base/\%X/$xs}"; ui_put "$IP/above" "$above"   # for tab (ui_tick_key)
   (( n )) && { x=${xs//%n/$n}; }
   ui_sort_keys "${base/\%X/$x}" "$above"
@@ -687,13 +681,9 @@ ns_key() {   # key namespace query
     ctrl-x)
       if [[ -s $IP/on ]]; then mapfile -t ids <"$IP/on"; else ids=("$ns"); fi
       [[ -n ${ids[0]} ]] || return 0
-      if [[ $(ip_get tab) == shown ]]; then
-        hide_lines "$HIDDEN_NS_FILE" add "${ids[@]/#/$KX_NS_CTX }"
-        msg="${C_GREEN}✓${C_RESET} Hid $( (( ${#ids[@]} == 1 )) && echo "${ids[0]}" || echo "${#ids[@]} namespaces") on $KX_NS_CTX · lists of every namespace leave it out · →: the hidden tab"
-      else
-        hide_lines "$HIDDEN_NS_FILE" del "${ids[@]/#/$KX_NS_CTX }"
-        msg="${C_GREEN}✓${C_RESET} $( (( ${#ids[@]} == 1 )) && echo "${ids[0]} shows" || echo "${#ids[@]} namespaces show") again · ←: the shown tab"
-      fi
+      msg=$(ui_hidden_done "$(ip_get tab)" "namespaces on $KX_NS_CTX" "${ids[@]}")
+      if [[ $(ip_get tab) == shown ]]; then ui_lines add "$HIDDEN_NS_FILE" "${ids[@]/#/$KX_NS_CTX }"
+      else ui_lines del "$HIDDEN_NS_FILE" "${ids[@]/#/$KX_NS_CTX }"; fi
       : >"$IP/on"
       ip_join "$(ip_fz change-header "$(ns_header)")" "$(ui_toast "$msg")" "$reload" ;;
   esac
@@ -922,23 +912,13 @@ HIDDEN_NS_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/kx/hidden-ns"
 
 hidden_ctxs() { [[ -r $HIDDEN_FILE ]] && grep . "$HIDDEN_FILE"; return 0; }
 hidden_ns() { [[ -r $HIDDEN_NS_FILE ]] && awk -v c="$1" '$1 == c { print $2 }' "$HIDDEN_NS_FILE"; return 0; }   # context
-# hide_lines <file> add|del <line>...: one line each, kept once
-hide_lines() {
-  local f=$1 how=$2 l; shift 2
-  mkdir -p "${f%/*}"; touch "$f"
-  for l in "$@"; do
-    if [[ $how == add ]]; then grep -qxF -- "$l" "$f" || printf '%s\n' "$l" >>"$f"
-    else grep -vxF -- "$l" "$f" >"$f.x"; mv -f "$f.x" "$f"; fi
-  done
-}
-
 # kx hide <context>...  /  kx unhide <context>...  /  kx hidden
 cmd_hide() {
   local how=$1 n; shift
   [[ $# -ge 1 ]] || die "Usage: kx $([[ $how == add ]] && echo hide || echo unhide) <context>...  (kx hidden lists them)"
   for n in "$@"; do
-    if [[ $how == add ]]; then require_ctx "$n"; hide_lines "$HIDDEN_FILE" add "$n"; ok "$n is hidden in the kx list ${C_DIM}(kx unhide $n)${C_RESET}"
-    elif grep -qxF -- "$n" "$HIDDEN_FILE" 2>/dev/null; then hide_lines "$HIDDEN_FILE" del "$n"; ok "$n shows in the kx list again"
+    if [[ $how == add ]]; then require_ctx "$n"; ui_lines add "$HIDDEN_FILE" "$n"; ok "$n is hidden in the kx list ${C_DIM}(kx unhide $n)${C_RESET}"
+    elif grep -qxF -- "$n" "$HIDDEN_FILE" 2>/dev/null; then ui_lines del "$HIDDEN_FILE" "$n"; ok "$n shows in the kx list again"
     else warn "$n isn't hidden (kx hidden lists them)"; fi
   done
 }
