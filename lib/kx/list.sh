@@ -151,6 +151,7 @@ list_rows() {   # prints the rows (header line first); keeps a copy for relaunch
   if (( rc == 2 )); then out=$'\t\t'"  (no $kind here)"; fi
   (( rc == 1 )) && out=$'\t\t'"  (couldn't list $kind: see kx doctor)"
   printf '%s\n' "$out" >"$S/raw"
+  apps_check
   list_filter <"$S/raw" | tee "$S/rows.new" | ui_sort_feed && mv "$S/rows.new" "$S/rows"   # in the column sort
 }
 # Always the LAST action in a chain: with --track --id-nth, fzf drops actions after a reload.
@@ -175,11 +176,38 @@ list_reload_now() {
 
 # Hidden namespaces and pods. Namespaces are hidden in kx ns (bin/kx: hidden_ns); a list of
 # every namespace leaves them out, but for the one this list is on. Pods are hidden by app
-# (the pod name without the endings Kubernetes adds), per context and namespace.
+# (the workload that owns them, so a restarted pod stays hidden), per context and namespace.
 KX_HIDDEN_PODS="${XDG_CONFIG_HOME:-$HOME/.config}/kx/hidden-pods"
 list_hidden_ns() { declare -F hidden_ns >/dev/null && hidden_ns "$(current_ctx)"; return 0; }
-# web-7d4b9c-abcde -> web (deployment) · cron-28912345-abcde -> cron (job) · db-0 -> db
-pod_app() { sed -E 's/-[a-z0-9]{6,10}-[a-z0-9]{5}$//; t; s/-[0-9]{8,}-[a-z0-9]{5}$//; t; s/-[a-z0-9]{5}$//; t; s/-[0-9]+$//'; }
+# "namespace pod app" for this list's pods. The app is the pod's owner as Kubernetes records
+# it, never guessed from the pod's name: a ReplicaSet without its pod-template-hash is the
+# Deployment (or Argo Rollout), a Job without its run time is the CronJob. A control plane's
+# static pod belongs to its Node: its name without the node's. No owner: the pod itself.
+pod_apps() {
+  local out; local -a args=(-n "$ns")
+  (( all )) && args=(-A)
+  out=$(timeout 30 kubectl get pods "${args[@]}" --no-headers -o custom-columns='NS:.metadata.namespace,POD:.metadata.name,KIND:.metadata.ownerReferences[0].kind,OWNER:.metadata.ownerReferences[0].name,HASH:.metadata.labels.pod-template-hash,ROLLOUT:.metadata.labels.rollouts-pod-template-hash' 2>/dev/null) || return 1
+  awk 'function cut(s, end) { end = "-" end; n = length(s) - length(end)
+         return (n > 0 && substr(s, n + 1) == end) ? substr(s, 1, n) : s }
+    NF < 6 { next }
+    { app = $4 }
+    $3 == "<none>" { app = $2 }
+    $3 == "Node" { app = cut($2, $4) }
+    $3 == "ReplicaSet" { app = cut(cut($4, $5), $6) }
+    $3 == "Job" { sub(/-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]+$/, "", app) }
+    { print $1, $2, app }' <<<"$out"
+}
+# What pod_apps said, kept per context: a pod's owner never changes, and asking takes seconds
+# on a big cluster. The list never waits for it: it opens with what is known, and only when
+# it has a pod not in here a background job (job_apps) asks again. kx clear empties it.
+KX_APPS_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/kx/pod-apps"
+apps_file() { local c; c=$(current_ctx); printf '%s/%s' "$KX_APPS_DIR" "${c//[^A-Za-z0-9._-]/_}"; }
+apps_check() {   # after $S/raw is written
+  (( hide_on )) || return 0
+  awk -F'\t' -v af="$(apps_file)" 'BEGIN { while ((getline l < af) > 0) { split(l, a, " "); A[a[1] "/" a[2]] = 1 } }
+    $2 != "" && !(($1 "/" $2) in A) { new = 1; exit } END { exit !new }' "$S/raw" && list_spawn apps
+  return 0
+}
 hidden_apps() {   # context -> "namespace app" lines
   [[ -r $KX_HIDDEN_PODS ]] && awk -v c="$1" '$1 == c && NF >= 3 { print $2, $3 }' "$KX_HIDDEN_PODS"; return 0
 }
@@ -194,7 +222,7 @@ hidden_apps_set() {   # hide|show context then "namespace app" lines on stdin
 # Rows in (ns TAB name TAB cells) -> the rows this list shows. The pods list also gets
 # its [ ] / [✓] cell, the open tab's rows only, and the tab counts in $S/counts.
 list_filter() {
-  local in hns="" hp="" apps on
+  local in hns="" hp="" on
   in=$(cat)
   (( all )) && hns=$(list_hidden_ns | grep -vxF -- "$ns")
   if (( ! hide_on )); then
@@ -203,21 +231,20 @@ list_filter() {
     return
   fi
   hp=$(hidden_apps "$(current_ctx)")
-  apps=$(cut -f2 <<<"$in" | pod_app)
   on="$C_GREEN[✓]$C_RESET"
-  paste -d'\t' <(printf '%s\n' "$apps") <(printf '%s\n' "$in") |
-    awk -F'\t' -v OFS='\t' -v h="$hns" -v hp="$hp" -v tab="${ptab:-shown}" -v on="$on" -v cnt="$S/counts" \
-      -v tf="$S/ticked" -v none="  (nothing hidden here · ctrl-x on the shown tab hides a pod's app)" '
+  awk -F'\t' -v OFS='\t' -v h="$hns" -v hp="$hp" -v tab="${ptab:-shown}" -v on="$on" -v cnt="$S/counts" \
+      -v tf="$S/ticked" -v af="$(apps_file)" -v none="  (nothing hidden here · ctrl-x on the shown tab hides a pod's app)" '
       BEGIN {
         n = split(h, a, "\n"); for (i = 1; i <= n; i++) H[a[i]] = 1
         n = split(hp, a, "\n"); for (i = 1; i <= n; i++) P[a[i]] = 1
         while ((getline l < tf) > 0) T[l] = 1
+        while ((getline l < af) > 0) { split(l, a, " "); A[a[1] "/" a[2]] = a[1] " " a[3] }
       }
       {
-        app = $1; ns = $2; name = $3; cells = $0; sub(/^[^\t]*\t[^\t]*\t[^\t]*\t/, "", cells)
+        ns = $1; name = $2; cells = $0; sub(/^[^\t]*\t[^\t]*\t/, "", cells)
         if (ns == "" && name == "") { if (index(cells, "\037")) cells = "\037" cells; print "", "", cells; next }
         if (ns in H) next
-        hid = ((ns " " app) in P)
+        hid = (A[ns "/" name] in P)
         if (hid) m++; else s++
         if ((tab == "hidden") != hid) next
         shown++
@@ -226,7 +253,7 @@ list_filter() {
       END {
         printf "%d %d\n", s, m > cnt
         if (tab == "hidden" && !shown) print "", "", none
-      }'
+      }' <<<"$in"
 }
 
 # Where a row is in the list as fzf shows it for this filter (1 = top).
@@ -269,6 +296,9 @@ list_main() {
   local pane_word=details
   case "$kind" in secrets) pane_word=values ;; configmaps) pane_word=settings ;; esac
 
+  # the pods list (not a workload's pods) has a hidden tab: tab ticks, ctrl-x hides
+  local hide_on=0 ptab=shown
+  interactive && [[ $kind == pods && $act == pods && -z $selector ]] && hide_on=1
   local rows rc
   rows=$(RES_SELECTOR="$selector" res_rows "$kind" "$all" "$ns"); rc=$?
   if (( rc == 2 )); then
@@ -280,7 +310,7 @@ list_main() {
   (( rc == 0 )) || return 1
 
   if ! interactive; then   # piped / no fzf: an exact name still works, else print the list
-    local line sel_ns name hide_on=0
+    local line sel_ns name
     rows=$(list_filter <<<"$rows")
     line=$(awk -F'\t' -v q="$query" 'NR > 1 && $2 == q { print $1 "\t" $2; exit }' <<<"$rows")
     if [[ -n "$query" && -n "$line" ]]; then
@@ -295,9 +325,6 @@ list_main() {
   fi
   list_fzf_ok || die "kx lists need fzf $LIST_FZF_MIN or newer (you have $(fzf --version | awk '{print $1}')). Install it with: tk install fzf"
 
-  # the pods list (not a workload's pods) has a hidden tab: tab ticks, ctrl-x hides
-  local hide_on=0 ptab=shown
-  [[ $kind == pods && $act == pods && -z $selector ]] && hide_on=1
   list_dump kind ns selector of header pane act scale wkind pane_word hide_on >"$S/conf"
   list_save
   printf '%s\n' "$rows" >"$S/raw"
@@ -314,6 +341,7 @@ list_main() {
     fi
   fi
 
+  apps_check
   local cb out marker pos=1 last_ns="" last_name=""
   cb=$(list_cb_cmd)
   while :; do
@@ -393,6 +421,10 @@ list_cb() {
   IP_MAX=$(list_max)
   case "$ev" in
     rows) list_rows ;;
+    apps-in)   # job_apps is done: only when that hides or shows a row
+      list_filter <"$S/raw" | cmp -s - "$S/rows" && return
+      local r; r=$(list_reload_now)
+      if [[ $mode == list ]]; then fzj "$(fz change-header "$(list_header)")" "$r"; else echo "$r"; fi ;;
     key)  list_key "$@" ;;
     range) list_range "$@" ;;
     full) list_full "$@" ;;
@@ -528,9 +560,9 @@ list_key() {   # key ns name query
 list_hide() {   # ns name (the cursor row)
   local apps ctx what
   ctx=$(current_ctx)
-  if [[ -s $S/ticked ]]; then apps=$(awk -F/ '{ print $1 }' "$S/ticked" | paste -d' ' - <(cut -d/ -f2- "$S/ticked" | pod_app))
-  else apps="$1 $(pod_app <<<"$2")"; fi
-  apps=$(sort -u <<<"$apps")
+  apps=$(if [[ -s $S/ticked ]]; then cat "$S/ticked"; else echo "$1/$2"; fi |
+    awk 'NR == FNR { A[$1 "/" $2] = $1 " " $3; next } $0 in A { print A[$0] }' "$(apps_file)" - 2>/dev/null | sort -u)
+  [[ -n $apps ]] || { list_footer "${C_YELLOW}Still finding out which app $2 belongs to · try again in a moment${C_RESET}" toast; return; }
   what=$(cut -d' ' -f2 <<<"$apps" | sort -u | paste -sd, - | sed 's/,/, /g')
   if [[ $ptab == hidden ]]; then
     hidden_apps_set show "$ctx" <<<"$apps"
@@ -682,6 +714,20 @@ list_full() {   # what args...
 
 # ---------------------------------------------------------- background jobs ---
 
+# What the pods belong to, asked again for this list's namespaces and kept (apps_file).
+# The list may have closed or changed meanwhile, so it works out itself what to redraw.
+job_apps() {
+  local f new apps; f=$(apps_file)
+  if apps=$(pod_apps); then
+    mkdir -p "$KX_APPS_DIR" && new=$(mktemp "$f.XXXXXX") || return 0
+    { printf '%s\n' "$apps"; (( all )) || awk -v n="$ns" '$1 != n' "$f" 2>/dev/null; } >"$new"
+    mv -f "$new" "$f"
+    [[ -d $S ]] && list_todo "$(fz transform "$(list_cb_cmd) apps-in")"
+  else
+    [[ -d $S ]] && list_todo "$(list_footer "${C_RED}✗ Couldn't load which apps the pods belong to${C_RESET} · hidden ones may show" toast)"
+  fi
+}
+
 list_job() {   # what args...
   local what="$1" LIST_JOB=1; shift
   case "$what" in
@@ -689,6 +735,7 @@ list_job() {   # what args...
     lookup-scale)   job_lookup_scale "$@" ;;
     lookup-delete)  job_lookup_delete "$@" ;;
     can-i)          job_can_i ;;
+    apps)           job_apps ;;
     restart-pod)    job_restart_pod "$@" ;;
     restart-workload) job_restart_workload "$@" ;;
     delete)         job_delete "$@" ;;

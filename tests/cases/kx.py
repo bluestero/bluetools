@@ -255,6 +255,14 @@ def test_pods_forward_wrong_port_asks_again_with_the_reason(sb):
 
 
 # ------------------------------------------------------- kx pods: hidden tab
+APPS = "~/.cache/kx/pod-apps/shop-dev"
+
+
+def owners_in(sb, t):
+    """The owners come from a background job after the list is open."""
+    t.wait(lambda t: sb.read(APPS), what="the pods' owners")
+
+
 def pods_two_apps(sb):
     kube(sb)
     sb.write(sb.fix + "/kubectl-get-pods", """
@@ -270,6 +278,7 @@ def pods_two_apps(sb):
         """)
     t = Term([KX, "pods", "-n", "web"], sb.env)
     t.wait_for("web-7d4b9c-abcde")
+    owners_in(sb, t)
     t.settle()
     return t
 
@@ -323,7 +332,93 @@ def test_pods_tick_then_ctrl_x_hides_the_app_and_stays_open(sb):
     t.key("ctrl-x")
     t.wait_for("Showing web again")
     t.wait_for("nothing hidden here")
+    t.settle()
+    title = t.line_with("READY")
+    assert title.index("NAME") < 25, "the message shouldn't push the columns right:\n" + t.text()
     assert (sb.read("~/.config/kx/hidden-pods") or "").strip() == ""
+    t.key("esc")
+    t.wait_exit()
+
+
+def test_pods_hide_by_owner_not_by_name(sb):
+    """What a pod belongs to is its owner: every pod here has a name a guess gets wrong."""
+    kube(sb)
+    owners = [   # pod, owner's kind and name, its hash labels, the app
+        ("node-exporter-x7k2p", "DaemonSet", "node-exporter", "<none>", "<none>", "node-exporter"),
+        ("node-problems-x7k2p", "DaemonSet", "node-problems", "<none>", "<none>", "node-problems"),
+        ("long-gateway-0ad2a72c-6c9c97r9mc", "ReplicaSet", "long-gateway-0ad2a72c-6c9c9fd5b", "6c9c9fd5b", "<none>", "long-gateway-0ad2a72c"),
+        ("shop-6d5f8c-abcde", "ReplicaSet", "shop-6d5f8c", "<none>", "6d5f8c", "shop"),
+        ("report-28912345-abcde", "Job", "report-28912345", "<none>", "<none>", "report"),
+        ("db-0", "StatefulSet", "db", "<none>", "<none>", "db"),
+        ("etcd-node-one", "Node", "node-one", "<none>", "<none>", "etcd"),
+        ("kafka-bridge-proxy", "<none>", "<none>", "<none>", "<none>", "kafka-bridge-proxy"),
+    ]
+    sb.write(sb.fix + "/kubectl-get-pods", "%-40sREADY   STATUS    RESTARTS   AGE\n" % "NAME" +
+             "".join("%-40s1/1     Running   0          5m\n" % o[0] for o in owners))
+    sb.write(sb.fix + "/kubectl-pod-owners", "".join("web  " + "  ".join(o[:5]) + "\n" for o in owners))
+    sb.write("~/.config/kx/hidden-pods", "shop-dev web node-exporter\n")
+    t = Term([KX, "pods", "-n", "web"], sb.env)
+    t.wait_for("kafka-bridge-proxy")
+    owners_in(sb, t)
+    t.wait_gone("node-exporter")
+    t.settle()
+    assert "node-problems" in t.text(), t.text()
+    for i in range(len(owners) - 1):
+        t.key("tab")
+        t.wait_for("hide %d ticked" % (i + 1))
+        t.settle()
+        t.key("down")
+    t.key("ctrl-x")
+    t.wait_for("hidden 8")
+    assert sorted(sb.read("~/.config/kx/hidden-pods").split("\n")[:-1]) == sorted("shop-dev web " + o[5] for o in owners)
+    t.key("esc")
+    t.wait_exit()
+
+
+def owner_calls(sb):
+    return [c for c in sb.calls("kubectl") if "custom-columns" in c]
+
+
+def test_pods_owners_are_kept_until_a_new_pod_or_kx_clear(sb):
+    import subprocess
+    t = pods_two_apps(sb)
+    t.key("esc")
+    t.wait_exit()
+    assert len(owner_calls(sb)) == 1, owner_calls(sb)
+    sb.write("~/.config/kx/hidden-pods", "shop-dev web web\n")
+
+    t = Term([KX, "pods", "-n", "web"], sb.env)       # every pod known: hidden from the start
+    t.wait_for("api-5f6c7d-xyzwq")
+    assert "web-7d4b9c" not in t.text(), t.text()
+    t.settle()
+    t.key("esc")
+    t.wait_exit()
+    assert len(owner_calls(sb)) == 1, "known pods need no lookup"
+
+    for f, row in (("/kubectl-get-pods", "web-7d4b9c-newer  1/1     Running   0          5s\n"),
+                   ("/kubectl-pod-owners", "web  web-7d4b9c-newer  ReplicaSet  web-7d4b9c  7d4b9c  <none>\n")):
+        with open(sb.fix + f, "a") as out:
+            out.write(row)
+    t = Term([KX, "pods", "-n", "web"], sb.env)       # a new pod of a hidden app goes once it's known
+    t.wait_for("api-5f6c7d-xyzwq")
+    t.wait(lambda t: "web-7d4b9c-newer" in (sb.read(APPS) or ""), what="the new pod's owner")
+    t.wait_gone("web-7d4b9c-newer")
+    t.wait_for("hidden 3")
+    t.key("esc")
+    t.wait_exit()
+    assert len(owner_calls(sb)) == 2, owner_calls(sb)
+
+    out = subprocess.run([KX, "clear"], env=sb.env, capture_output=True, text=True)
+    assert out.returncode == 0 and "Cleared" in out.stdout + out.stderr, out
+    assert not sb.read(APPS)
+    assert "shop-dev web web" in sb.read("~/.config/kx/hidden-pods")
+
+
+def test_pods_hide_says_so_while_the_owner_is_unknown(sb):
+    t = pods(sb)                                 # no owners in this world
+    t.key("ctrl-x")
+    t.wait_for("Still finding out which app")
+    assert not sb.read("~/.config/kx/hidden-pods")
     t.key("esc")
     t.wait_exit()
 

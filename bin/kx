@@ -1319,6 +1319,7 @@ kx tidy	short names, each linked to an okcli profile
 kx link <context> [profile]	which AWS profile signs in to a context	or ctrl-l in the kx list
 kx unlink <context>	sign in with the terminal's AWS_PROFILE
 kx rename <old> <new>	rename a context
+kx clear	forget the saved pod owners (kx pods looks them up again)	what you hid stays hidden
 kx doctor	check the setup
 kx help	this page
 
@@ -1329,6 +1330,12 @@ A linked context signs in with its own AWS profile, whatever the terminal's
 AWS_PROFILE is. SESSION shows when that profile's login runs out.
 Contexts count as prod unless the name contains dev / test / stg / qa / poc.
 EOF
+}
+
+# kx clear: the cache kx pods keeps of what each pod belongs to (lib/kx/list.sh: apps_file)
+cmd_clear() {
+  rm -rf -- "$KX_APPS_DIR" || die "Couldn't delete $KX_APPS_DIR"
+  ok "Cleared the saved pod owners ${C_DIM}(what you hid stays hidden)${C_RESET}"
 }
 
 # --------------------------------------------------------------- dispatch ---
@@ -1352,6 +1359,7 @@ main() {
     hide)            cmd_hide add "$@" ;;
     unhide)          cmd_hide del "$@" ;;
     hidden)          cmd_hidden ;;
+    clear)           cmd_clear ;;
     forwards)        cmd_forwards "$@" ;;
     rm|remove)       cmd_rm "$@" ;;
     tidy)            cmd_tidy "$@" ;;

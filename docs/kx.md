@@ -17,6 +17,7 @@ global default, and EKS contexts linked to okcli profiles. Also a friendly front
 | `kx rm <context>` | removes it, but lets sync offer it again |
 | `kx tidy` | short names, and links each cluster to its `eks-<cluster>-read/admin` role |
 | `kx link <ctx> <profile>` | changes which AWS profile a context signs in with |
+| `kx clear` | empties the cache of which app each pod belongs to (`~/.cache/kx`); what you hid stays hidden |
 | `kx doctor` | checks kx and its shell hook |
 | `kx pods`, `why`, `logs`, `shell`, `deploys`, `configs`, `secrets`, `services`, `forward`, `events`, `top`, `get` | the everyday kubectl jobs, as pickers (`kx help` has them all) |
 
